@@ -20,11 +20,16 @@ const ACTION_LABELS = {
   addCashMovement: { label: "Gasto / Movimiento de Caja", color: "text-amber-700 bg-amber-50 dark:text-amber-300 dark:bg-amber-950/40" },
   saveProduct: { label: "Actualización de Corte", color: "text-zinc-700 bg-zinc-50 dark:text-zinc-300 dark:bg-zinc-800" },
   saveCustomer: { label: "Alta / Edición de Cliente", color: "text-indigo-700 bg-indigo-50 dark:text-indigo-300 dark:bg-indigo-950/40" },
+  saveSupplier: { label: "Proveedor", color: "text-sky-700 bg-sky-50 dark:text-sky-300 dark:bg-sky-950/40" },
+  addSupplierPurchase: { label: "Compra a Proveedor", color: "text-orange-700 bg-orange-50 dark:text-orange-300 dark:bg-orange-950/40" },
+  addSupplierPayment: { label: "Pago a Proveedor", color: "text-teal-700 bg-teal-50 dark:text-teal-300 dark:bg-teal-950/40" },
+  saveCashClosing: { label: "Cierre de Caja Z", color: "text-zinc-800 bg-zinc-100 dark:text-zinc-200 dark:bg-zinc-800" },
 };
 
 export default function SyncQueueModal({
   outbox = [],
   isOnline,
+  isAdmin = false,
   onSync,
   onSyncAll,
   onClearQueue,
@@ -138,7 +143,7 @@ export default function SyncQueueModal({
             <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300">
               Operaciones pendientes de envío ({outbox.length})
             </p>
-            {outbox.length > 0 && onClearQueue && (
+            {isAdmin && outbox.length > 0 && onClearQueue && (
               <button
                 type="button"
                 onClick={onClearQueue}
@@ -227,26 +232,28 @@ export default function SyncQueueModal({
             </button>
           )}
 
-          <button
-            type="button"
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-emerald-500/40 bg-emerald-50/70 px-4 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100 active:scale-95 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-200 shadow-sm"
-            onClick={handleSyncAllLocal}
-            disabled={syncing || syncingAll || !isOnline}
-          >
-            {syncingAll ? (
-              <>
-                <ArrowsClockwise size={18} className="animate-spin" />
-                <span>Subiendo todos los datos locales a Supabase...</span>
-              </>
-            ) : (
-              <>
-                <CloudCheck size={18} weight="bold" className="text-emerald-600 dark:text-emerald-400" />
-                <span>Subir / Respaldar todos los datos locales a Supabase</span>
-              </>
-            )}
-          </button>
+          {isAdmin && onSyncAll && (
+            <button
+              type="button"
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-emerald-500/40 bg-emerald-50/70 px-4 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100 active:scale-95 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-200 shadow-sm"
+              onClick={handleSyncAllLocal}
+              disabled={syncing || syncingAll || !isOnline}
+            >
+              {syncingAll ? (
+                <>
+                  <ArrowsClockwise size={18} className="animate-spin" />
+                  <span>Subiendo datos locales a Supabase...</span>
+                </>
+              ) : (
+                <>
+                  <CloudCheck size={18} weight="bold" className="text-emerald-600 dark:text-emerald-400" />
+                  <span>Sincronizar catálogo y respaldo con Supabase</span>
+                </>
+              )}
+            </button>
+          )}
 
-          {onResetLocal && (
+          {isAdmin && onResetLocal && (
             <button
               type="button"
               className="flex h-10 w-full items-center justify-center gap-2 rounded-2xl border border-red-200 bg-red-50/60 px-4 text-xs font-bold text-red-700 hover:bg-red-100 transition active:scale-95 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"

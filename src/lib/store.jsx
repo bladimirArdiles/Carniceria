@@ -9,17 +9,20 @@ import {
   ValidationError,
   DatabaseError,
   parseDatabaseError,
-  validateSaleData,
-  validatePaymentData,
+  parsePositiveNumber,
+  validateSaleData,  validatePaymentData,
+
   validateMovementData,
   validateProductData,
   validateCustomerData,
 } from "./validation.js";
 
 const Ctx = createContext(null);
+const ToastCtx = createContext(null);
 export const useStore = () => useContext(Ctx);
-
+export const useToast = () => useContext(ToastCtx);
 export function StoreProvider({ children }) {
+
   const [products, setProducts] = useIndexedCollection("products", []);
   const [customers, setCustomers] = useIndexedCollection("customers", []);
   const [sales, setSales] = useIndexedCollection("sales", []);
@@ -29,6 +32,7 @@ export function StoreProvider({ children }) {
   const [suppliers, setSuppliers] = useIndexedCollection("suppliers", []);
   const [supplierPurchases, setSupplierPurchases] = useIndexedCollection("supplier_purchases", []);
   const [supplierPayments, setSupplierPayments] = useIndexedCollection("supplier_payments", []);
+  const [cashClosings, setCashClosings] = useIndexedCollection("cash_closings", []);
   const [outbox, setOutbox] = useIndexedCollection("sync_outbox", []);
   const [toast, setToast] = useState(null);
   const [isOnline, setIsOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -45,6 +49,27 @@ export function StoreProvider({ children }) {
     setToast({ message, id: uid() });
     setTimeout(() => setToast((t) => (t && t.message === message ? null : t)), 3200);
   }, []);
+
+  // Carga bajo demanda de ventas históricas (referencia estable para useEffect en Reportes)
+  const loadSalesRange = useCallback(async ({ startDate, endDate, limit } = {}) => {
+    if (!isSupabaseConfigured) return [];
+    try {
+      const fetched = await supabaseService.getSales({ startDate, endDate, limit });
+      if (fetched && fetched.length > 0) {
+        setSales((prev) => {
+          const fetchedMap = new Map(fetched.map((s) => [s.id, s]));
+          const updated = prev.map((s) => fetchedMap.get(s.id) || s);
+          const prevIds = new Set(prev.map((s) => s.id));
+          const additions = fetched.filter((s) => !prevIds.has(s.id));
+          return [...updated, ...additions].sort((a, b) => (a.date < b.date ? 1 : -1));
+        });
+      }
+      return fetched;
+    } catch (err) {
+      console.error("Error al cargar rango de ventas:", err);
+      return [];
+    }
+  }, [setSales]);
 
   // Procesa y vacía la cola de operaciones pendientes cuando hay conexión a internet
   const flushOutbox = useCallback(async () => {
@@ -83,6 +108,8 @@ export function StoreProvider({ children }) {
             await supabaseService.addSupplierPurchase(item.payload);
           } else if (item.action === "addSupplierPayment") {
             await supabaseService.addSupplierPayment(item.payload);
+          } else if (item.action === "saveCashClosing") {
+            await supabaseService.saveCashClosing(item.payload);
           }
           successCount++;
         } catch (itemErr) {
@@ -276,11 +303,18 @@ export function StoreProvider({ children }) {
           }
         }
 
+        // Congelar el costo unitario histórico de cada corte al momento de emitir el ticket
+        const prodCostMap = new Map(products.map((p) => [p.id, Number(p.cost || 0)]));
+        const enrichedItems = items.map((it) => ({
+          ...it,
+          cost: it.cost != null ? Number(it.cost) : (prodCostMap.get(it.productId) || 0),
+        }));
+
         const tempId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uid();
         const localSale = {
           id: tempId,
           date: new Date().toISOString(),
-          items,
+          items: enrichedItems,
           total: validTotal,
           method,
           customerId: customerId || null,
@@ -289,7 +323,7 @@ export function StoreProvider({ children }) {
         };
 
         setSales((p) => [localSale, ...p]);
-        shiftStock(items, -1);
+        shiftStock(enrichedItems, -1);
 
         // Si es Fiado, registrar incremento de deuda de forma optimista inmediata
         if (method === "Fiado" && customerId) {
@@ -305,7 +339,7 @@ export function StoreProvider({ children }) {
         if (isSupabaseConfigured && !isOffline) {
           try {
             const dbSale = await supabaseService.createSale({
-              items,
+              items: enrichedItems,
               customerId,
               method,
               tendered: localSale.tendered,
@@ -769,38 +803,46 @@ export function StoreProvider({ children }) {
     },
 
     async saveCashClosing(closingData) {
-      if (isSupabaseConfigured) {
+      const localId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uid();
+      const localClosing = {
+        id: localId,
+        ...closingData,
+        date: closingData.closing_date || closingData.date || new Date().toISOString(),
+      };
+      setCashClosings((prev) => [localClosing, ...prev]);
+
+      const isOffline = !isOnline || (typeof navigator !== "undefined" && !navigator.onLine);
+      if (isSupabaseConfigured && !isOffline) {
         try {
-          await supabaseService.saveCashClosing(closingData);
+          const saved = await supabaseService.saveCashClosing(localClosing);
+          if (saved?.id) {
+            setCashClosings((prev) => prev.map((x) => (x.id === localId ? { ...x, id: saved.id } : x)));
+          }
           notify("Cierre de caja Z guardado en la base de datos");
+          return saved || localClosing;
         } catch (err) {
           console.error("Error al registrar cierre de caja en Supabase:", err);
-          notify("Cierre Z registrado localmente");
+          setOutbox((prev) => [
+            ...prev,
+            { id: uid(), action: "saveCashClosing", payload: localClosing, createdAt: new Date().toISOString() },
+          ]);
+          notify("Cierre Z guardado localmente y en cola (" + parseDatabaseError(err) + ")");
+          return localClosing;
         }
+      } else if (isSupabaseConfigured && isOffline) {
+        setOutbox((prev) => [
+          ...prev,
+          { id: uid(), action: "saveCashClosing", payload: localClosing, createdAt: new Date().toISOString() },
+        ]);
+        notify("Cierre Z guardado localmente (Modo offline)");
+        return localClosing;
       } else {
         notify("Cierre de caja Z registrado exitosamente");
+        return localClosing;
       }
     },
 
-    async loadSalesRange({ startDate, endDate, limit } = {}) {
-      if (!isSupabaseConfigured) return [];
-      try {
-        const fetched = await supabaseService.getSales({ startDate, endDate, limit });
-        if (fetched && fetched.length > 0) {
-          setSales((prev) => {
-            const fetchedMap = new Map(fetched.map((s) => [s.id, s]));
-            const updated = prev.map((s) => fetchedMap.get(s.id) || s);
-            const prevIds = new Set(prev.map((s) => s.id));
-            const additions = fetched.filter((s) => !prevIds.has(s.id));
-            return [...updated, ...additions].sort((a, b) => (a.date < b.date ? 1 : -1));
-          });
-        }
-        return fetched;
-      } catch (err) {
-        console.error("Error al cargar rango de ventas:", err);
-        return [];
-      }
-    },
+    loadSalesRange,
 
     async syncWithSupabase() {
       if (!isSupabaseConfigured) {
@@ -846,12 +888,13 @@ export function StoreProvider({ children }) {
       }
       try {
         setSyncStatus("syncing");
-        notify("Subiendo y respaldando datos locales en Supabase...");
+        notify("Sincronizando cola pendiente y respaldando catálogo en Supabase...");
 
-        // 1. Procesar cualquier mutación en cola primero
-        await flushOutbox();
+        // 1. Procesar toda la cola idempotente de transacciones financieras primero
+        // (Nunca re-insertamos pagos ni egresos ya sincronizados para evitar duplicaciones)
+        const flushRes = await flushOutbox();
 
-        // 2. Subir productos locales a Supabase
+        // 2. Sincronizar entidades maestras (upsert idempotente por UUID, sin pisar stock ni balance)
         let prodsUploaded = 0;
         for (const p of products) {
           try {
@@ -862,7 +905,6 @@ export function StoreProvider({ children }) {
           }
         }
 
-        // 3. Subir clientes locales a Supabase
         let custsUploaded = 0;
         for (const c of customers) {
           try {
@@ -873,7 +915,6 @@ export function StoreProvider({ children }) {
           }
         }
 
-        // 4. Subir proveedores locales a Supabase
         let suppsUploaded = 0;
         for (const s of suppliers) {
           try {
@@ -884,26 +925,8 @@ export function StoreProvider({ children }) {
           }
         }
 
-        // 5. Subir pagos a proveedores locales
-        for (const pay of supplierPayments) {
-          try {
-            await supabaseService.addSupplierPayment(pay);
-          } catch (e) {
-            console.warn("Fallo al subir pago a proveedor local:", e);
-          }
-        }
-
-        // 6. Subir movimientos de caja locales
-        for (const cm of cashMovements) {
-          try {
-            await supabaseService.addCashMovement(cm);
-          } catch (e) {
-            console.warn("Fallo al subir movimiento de caja local:", e);
-          }
-        }
-
-        // 7. Descargar datos consolidados
-        const [prods, custs, supps, suppPurchs, suppPymts, sls, pymts, movs] = await Promise.all([
+        // 3. Descargar datos consolidados de la base de datos
+        const [prods, custs, supps, suppPurchs, suppPymts, sls, pymts, movs, cashMovs] = await Promise.all([
           supabaseService.getProducts(),
           supabaseService.getCustomers(),
           supabaseService.getSuppliers(),
@@ -912,19 +935,23 @@ export function StoreProvider({ children }) {
           supabaseService.getSales(),
           supabaseService.getPayments(),
           supabaseService.getMovements(),
+          supabaseService.getCashMovements(),
         ]);
 
-        if (prods?.length) setProducts(prods);
-        if (custs?.length) setCustomers(custs);
-        if (supps?.length) setSuppliers(supps);
-        if (suppPurchs?.length) setSupplierPurchases(suppPurchs);
-        if (suppPymts?.length) setSupplierPayments(suppPymts);
-        if (sls?.length) setSales(sls);
-        if (pymts?.length) setPayments(pymts);
-        if (movs?.length) setMovements(movs);
+        if (prods) setProducts(prods);
+        if (custs) setCustomers(custs);
+        if (supps) setSuppliers(supps);
+        if (suppPurchs) setSupplierPurchases(suppPurchs);
+        if (suppPymts) setSupplierPayments(suppPymts);
+        if (sls) setSales(sls);
+        if (pymts) setPayments(pymts);
+        if (movs) setMovements(movs);
+        if (cashMovs) setCashMovements(cashMovs);
 
         setSyncStatus("synced");
-        notify(`✅ Sincronización exitosa: ${custsUploaded} clientes, ${prodsUploaded} cortes y proveedores respaldados.`);
+        notify(
+          `✅ Sincronización segura: ${flushRes?.successCount || 0} op. enviadas, ${custsUploaded} clientes, ${prodsUploaded} cortes y ${suppsUploaded} proveedores respaldados.`
+        );
         return { success: true };
       } catch (err) {
         setSyncStatus("error");
@@ -949,6 +976,7 @@ export function StoreProvider({ children }) {
         setSuppliers([]);
         setSupplierPurchases([]);
         setSupplierPayments([]);
+        setCashClosings([]);
         setOutbox([]);
         await idbClear();
         notify("✨ Sistema y almacenamiento local reiniciados como nuevo.");
@@ -1022,7 +1050,20 @@ export function StoreProvider({ children }) {
     },
 
     exportAll() {
-      return JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), products, customers, sales, payments, movements, cashMovements });
+      return JSON.stringify({
+        version: 3,
+        exportedAt: new Date().toISOString(),
+        products,
+        customers,
+        sales,
+        payments,
+        movements,
+        cashMovements,
+        suppliers,
+        supplierPurchases,
+        supplierPayments,
+        cashClosings,
+      });
     },
 
     importAll(json) {
@@ -1037,6 +1078,7 @@ export function StoreProvider({ children }) {
       setSuppliers(d.suppliers || []);
       setSupplierPurchases(d.supplierPurchases || []);
       setSupplierPayments(d.supplierPayments || []);
+      setCashClosings(d.cashClosings || []);
     },
 
     async saveSupplier(supp) {
@@ -1294,12 +1336,12 @@ export function StoreProvider({ children }) {
     suppliers,
     supplierPurchases,
     supplierPayments,
+    cashClosings,
     balances,
     outbox,
     outboxCount: outbox ? outbox.length : 0,
     flushOutbox,
     isOnline,
-    toast,
     notify,
     syncStatus,
     isSupabaseConfigured,
@@ -1307,7 +1349,11 @@ export function StoreProvider({ children }) {
     ...actions,
   };
 
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return (
+    <ToastCtx.Provider value={toast}>
+      <Ctx.Provider value={value}>{children}</Ctx.Provider>
+    </ToastCtx.Provider>
+  );
 }
 
 export { STORAGE_KEYS };

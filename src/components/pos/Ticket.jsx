@@ -17,6 +17,7 @@ export default function Ticket({
   onClear,
   onCharge,
   isProcessing = false,
+  canOverrideCredit = false,
 }) {
   const [tendered, setTendered] = useState("");
   const [customerQuery, setCustomerQuery] = useState("");
@@ -32,8 +33,10 @@ export default function Ticket({
   const customerBalance = selectedCustomer ? (balances[selectedCustomer.id] || 0) : 0;
   const creditLimit = Number(selectedCustomer?.creditLimit || 0);
   const projectedDebt = customerBalance + total;
+  const isCreditDisabled = method === "Fiado" && selectedCustomer?.allowCredit === false;
   const isCreditLimitExceeded = method === "Fiado" && creditLimit > 0 && projectedDebt > creditLimit;
-  const isBlockedByCreditLimit = isCreditLimitExceeded && !authorizedOverride;
+  const isCreditViolation = isCreditDisabled || isCreditLimitExceeded;
+  const isBlockedByCreditLimit = isCreditViolation && !(canOverrideCredit && authorizedOverride);
 
   const changeCustomer = (id) => {
     setCustomerId(id);
@@ -158,21 +161,31 @@ export default function Ticket({
               </div>
             )}
 
-            {isCreditLimitExceeded && (
+            {isCreditViolation && (
               <div className="mt-2.5 rounded-xl border border-red-500/40 bg-red-50 p-3 text-xs font-bold text-red-900 dark:border-red-900/40 dark:bg-red-950/40 dark:text-red-200 space-y-2">
                 <div className="flex items-center gap-1.5">
                   <Warning size={16} weight="fill" className="text-red-600 shrink-0" />
-                  <span>Supera el límite autorizado por {money(projectedDebt - creditLimit)}.</span>
+                  <span>
+                    {isCreditDisabled
+                      ? "Este cliente tiene las ventas a fiado inhabilitadas."
+                      : `Supera el límite autorizado por ${money(projectedDebt - creditLimit)}.`}
+                  </span>
                 </div>
-                <label className="flex items-center gap-2 cursor-pointer font-semibold text-zinc-800 dark:text-zinc-200 pt-1 border-t border-red-200 dark:border-red-900/50">
-                  <input
-                    type="checkbox"
-                    checked={authorizedOverride}
-                    onChange={(e) => setAuthorizedOverride(e.target.checked)}
-                    className="size-4 rounded accent-red-600 cursor-pointer"
-                  />
-                  <span>Autorizar excepción de fiado</span>
-                </label>
+                {canOverrideCredit ? (
+                  <label className="flex items-center gap-2 cursor-pointer font-semibold text-zinc-800 dark:text-zinc-200 pt-1 border-t border-red-200 dark:border-red-900/50">
+                    <input
+                      type="checkbox"
+                      checked={authorizedOverride}
+                      onChange={(e) => setAuthorizedOverride(e.target.checked)}
+                      className="size-4 rounded accent-red-600 cursor-pointer"
+                    />
+                    <span>Autorizar excepción de fiado (Admin)</span>
+                  </label>
+                ) : (
+                  <p className="pt-1 border-t border-red-200 dark:border-red-900/50 text-[11px] font-semibold text-red-800 dark:text-red-300">
+                    Requiere autorización de un Administrador para continuar.
+                  </p>
+                )}
               </div>
             )}
           </div>

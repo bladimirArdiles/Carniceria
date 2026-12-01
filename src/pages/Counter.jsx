@@ -23,8 +23,9 @@ export const getProductCategory = (p) => {
   return "Vaca";
 };
 
-export default function Counter() {
+export default function Counter({ currentUser } = {}) {
   const { products, customers, balances, sales, completeSale, addCashMovement, notify } = useStore();
+  const isAdmin = currentUser?.rawRole === "admin" || currentUser?.role === "Administrador";
   const [lines, setLines] = useState([]);
   const [query, setQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("⭐ Frecuentes");
@@ -147,7 +148,7 @@ export default function Counter() {
         method,
         tendered: tVal,
         change: cVal,
-        overrideCreditLimit,
+        overrideCreditLimit: isAdmin ? Boolean(overrideCreditLimit) : false,
       });
 
       // 2. Resolver datos del cliente y saldo proyectado
@@ -381,6 +382,7 @@ export default function Counter() {
           onClear={() => setLines([])}
           onCharge={charge}
           isProcessing={isProcessingSale}
+          canOverrideCredit={isAdmin}
         />
       </aside>
 
@@ -467,6 +469,7 @@ export default function Counter() {
               }}
               onCharge={charge}
               isProcessing={isProcessingSale}
+              canOverrideCredit={isAdmin}
             />
           </div>
         </div>

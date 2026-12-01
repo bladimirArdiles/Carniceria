@@ -15,7 +15,7 @@ import {
   UsersThree,
   WarningCircle,
 } from "@phosphor-icons/react";
-import { StoreProvider, useStore } from "./lib/store.jsx";
+import { StoreProvider, useStore, useToast } from "./lib/store.jsx";
 import { useStored } from "./lib/storage.js";
 import { fmtLongDate } from "./lib/format.js";
 import { authService } from "./lib/authService.js";
@@ -39,7 +39,7 @@ const ALL_TABS = [
 ];
 
 function Toast() {
-  const { toast } = useStore();
+  const toast = useToast();
   if (!toast) return null;
   return (
     <div role="status" className="fixed inset-x-4 bottom-28 z-50 mx-auto max-w-md rounded-2xl bg-zinc-950 px-5 py-4 text-center text-base font-bold text-white shadow-lg dark:bg-zinc-50 dark:text-zinc-950 md:bottom-8">
@@ -236,7 +236,7 @@ function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
                 </div>
               }
             >
-              <Page />
+              <Page currentUser={currentUser} />
             </Suspense>
           </ErrorBoundary>
         </main>
@@ -257,7 +257,7 @@ function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
       </div>
 
       <nav aria-label="Secciones" className="fixed inset-x-0 bottom-0 z-30 border-t border-zinc-200 bg-white pb-[env(safe-area-inset-bottom)] dark:border-zinc-800 dark:bg-zinc-950 md:hidden">
-        <ul className={`grid gap-1 p-2 ${availableTabs.length === 2 ? "grid-cols-2" : availableTabs.length === 3 ? "grid-cols-3" : "grid-cols-4"}`}>
+        <ul className={`grid gap-1 p-2 ${availableTabs.length === 2 ? "grid-cols-2" : availableTabs.length === 3 ? "grid-cols-3" : availableTabs.length === 4 ? "grid-cols-4" : "grid-cols-5"}`}>
           {availableTabs.map(({ id, label, icon: Icon }) => {
             const on = tab === id;
             return (
@@ -278,10 +278,11 @@ function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
         <SyncQueueModal
           outbox={outbox}
           isOnline={isOnline}
+          isAdmin={userRole === "admin"}
           onSync={flushOutbox}
-          onSyncAll={syncAllLocalToSupabase}
-          onClearQueue={clearOutbox}
-          onResetLocal={resetLocalDatabase}
+          onSyncAll={userRole === "admin" ? syncAllLocalToSupabase : undefined}
+          onClearQueue={userRole === "admin" ? clearOutbox : undefined}
+          onResetLocal={userRole === "admin" ? resetLocalDatabase : undefined}
           onClose={() => setQueueModalOpen(false)}
         />
       )}
@@ -355,19 +356,17 @@ function MainApp() {
   }
 
   return (
-    <Shell
-      currentUser={currentUser}
-      onLogout={handleLogout}
-      onToggleTheme={toggleTheme}
-      isDark={isDark}
-    />
+    <StoreProvider key={currentUser.id}>
+      <Shell
+        currentUser={currentUser}
+        onLogout={handleLogout}
+        onToggleTheme={toggleTheme}
+        isDark={isDark}
+      />
+    </StoreProvider>
   );
 }
 
 export default function App() {
-  return (
-    <StoreProvider>
-      <MainApp />
-    </StoreProvider>
-  );
+  return <MainApp />;
 }

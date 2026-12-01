@@ -48,14 +48,20 @@ export function summarize(sales, balances, filteredSales = null, extra = {}) {
   });
 
   // Gastos operativos y retiros de caja del período
+  // Nota contable: los pagos a proveedores en efectivo (categoría 'Proveedores')
+  // representan flujo de caja por compra de mercadería, no un gasto operativo adicional al CMV.
   const expensesByCategory = {};
   let periodExpenses = 0;
+  let periodOperatingExpenses = 0;
   (extra?.cashMovements || []).forEach((m) => {
     if (m && m.type === "egreso") {
       const cat = (m.category || "Varios").trim();
       const amt = Number(m.amount || 0);
       expensesByCategory[cat] = (expensesByCategory[cat] || 0) + amt;
       periodExpenses += amt;
+      if (cat.toLowerCase() !== "proveedores") {
+        periodOperatingExpenses += amt;
+      }
     }
   });
 
@@ -65,9 +71,12 @@ export function summarize(sales, balances, filteredSales = null, extra = {}) {
     0
   );
 
-  // Utilidad comercial y Ganancia Neta Real del Dueño
+  // Utilidad comercial y Ganancia Neta Real del Dueño (sin doble contabilización de mercadería)
   const grossProfit = Math.max(0, periodTotal - periodCost);
-  const netProfit = (periodCost > 0 ? (periodTotal - periodCost) : periodTotal) - periodExpenses;
+  const netProfit =
+    periodCost > 0
+      ? periodTotal - periodCost - periodOperatingExpenses
+      : periodTotal - periodExpenses;
   const grossMarginPct = periodTotal > 0 ? Math.round((grossProfit / periodTotal) * 100) : 0;
   const netMarginPct = periodTotal > 0 ? Math.round((netProfit / periodTotal) * 100) : 0;
 
@@ -87,6 +96,7 @@ export function summarize(sales, balances, filteredSales = null, extra = {}) {
     // Métricas Financieras y Ganancia del Dueño
     periodCost: Math.round(periodCost),
     periodExpenses: Math.round(periodExpenses),
+    periodOperatingExpenses: Math.round(periodOperatingExpenses),
     periodSupplierPayments: Math.round(periodSupplierPayments),
     grossProfit: Math.round(grossProfit),
     netProfit: Math.round(netProfit),

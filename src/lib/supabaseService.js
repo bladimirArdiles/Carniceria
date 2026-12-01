@@ -94,27 +94,30 @@ export const supabaseService = {
       cat = categories.find((c) => c.name.toLowerCase() === "vaca") || categories[0];
     }
 
+    const isUpdate = isUUID(p.id);
     const payload = {
       name: p.name.trim(),
       category_id: cat.id,
       unit: p.unit || "kg",
       price: Number(p.price),
       cost: Number(p.cost || 0),
-      stock: Number(p.stock || 0),
       min_stock: Number(p.minStock || 0),
       is_active: true,
       updated_at: new Date().toISOString(),
     };
+
+    // Solo definir stock inicial al crear; en ediciones nunca sobrescribir el stock concurrente del mostrador
+    if (isUpdate) {
+      payload.id = p.id;
+    } else {
+      payload.stock = Number(p.stock || 0);
+    }
 
     if (p.plu !== undefined) {
       payload.plu = p.plu !== null && p.plu !== "" ? Number(p.plu) : null;
     }
     if (p.barcode !== undefined) {
       payload.barcode = p.barcode ? String(p.barcode).trim() : null;
-    }
-
-    if (isUUID(p.id)) {
-      payload.id = p.id;
     }
 
     // Intentar upsert con columnas completas (si la tabla ya tiene plu/barcode)
@@ -218,6 +221,7 @@ export const supabaseService = {
   async saveCustomer(c) {
     if (!isSupabaseConfigured) return null;
 
+    const isUpdate = isUUID(c.id);
     const payload = {
       name: c.name.trim(),
       dni: c.dni?.trim() || null,
@@ -225,13 +229,15 @@ export const supabaseService = {
       address: c.address?.trim() || null,
       credit_limit: Number(c.creditLimit || 0),
       allow_credit: c.allowCredit !== false,
-      balance: Number(c.balance || 0),
       is_active: true,
       updated_at: new Date().toISOString(),
     };
 
-    if (isUUID(c.id)) {
+    // En ediciones nunca pisar el saldo adeudado (balance solo muta por RPCs transaccionales)
+    if (isUpdate) {
       payload.id = c.id;
+    } else {
+      payload.balance = Number(c.balance || 0);
     }
 
     const { data, error } = await supabase
@@ -339,12 +345,14 @@ export const supabaseService = {
     };
   },
 
-  async getPayments() {
+  async getPayments(options = {}) {
     if (!isSupabaseConfigured) return [];
+    const { limit = 250 } = options;
     const { data, error } = await supabase
       .from("customer_payments")
       .select("*")
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false })
+      .limit(limit);
 
     if (error) throw error;
 
@@ -399,6 +407,7 @@ export const supabaseService = {
         name: i.product_name,
         unit: i.unit,
         price: Number(i.unit_price),
+        cost: i.unit_cost != null ? Number(i.unit_cost) : undefined,
         qty: Number(i.quantity),
         total: Number(i.total_price != null ? i.total_price : Math.round(Number(i.quantity) * Number(i.unit_price))),
       })),
@@ -762,6 +771,7 @@ export const supabaseService = {
       category: m.category,
       amount: Number(m.amount),
       note: m.note || "",
+      clientMutationId: m.client_mutation_id || null,
     }));
   },
 
@@ -833,9 +843,25 @@ export const supabaseService = {
 
   async saveCashClosing(closingData) {
     if (!isSupabaseConfigured) return null;
+
+    // Normalizar al esquema real de public.cash_closings (evita error PGRST204)
+    const periodLabel = closingData.period_label || "Cierre Z";
+    const summaryNote =
+      closingData.notes ||
+      `Período: ${periodLabel} | Esperado: $${Math.round(closingData.expected_cash || 0)} | Líquido: $${Math.round(closingData.total_liquid || 0)} | Kilos: ${closingData.total_kilos || 0} kg`;
+
+    const payload = {
+      date: closingData.closing_date || closingData.date || new Date().toISOString(),
+      total_sales: Number(closingData.total_sales || 0),
+      cash_in_drawer: Number(closingData.physical_cash ?? closingData.cash_in_drawer ?? 0),
+      cash_difference: Number(closingData.cash_difference || 0),
+      sales_count: Number(closingData.ticket_count ?? closingData.sales_count ?? 0),
+      notes: summaryNote,
+    };
+
     const { data, error } = await supabase
       .from("cash_closings")
-      .insert(closingData)
+      .insert(payload)
       .select()
       .single();
 
@@ -907,13 +933,15 @@ export const supabaseService = {
     return data;
   },
 
-  async getSupplierPurchases() {
+  async getSupplierPurchases(options = {}) {
     if (!isSupabaseConfigured) return [];
+    const { limit = 250 } = options;
     try {
       const { data, error } = await supabase
         .from("supplier_purchases")
         .select("*, suppliers(name)")
-        .order("created_at", { ascending: false });
+        .order("created_at", { ascending: false })
+        .limit(limit);
 
       if (error) throw error;
       return (data || []).map((p) => ({
@@ -1010,13 +1038,15 @@ export const supabaseService = {
     return purchase;
   },
 
-  async getSupplierPayments() {
+  async getSupplierPayments(options = {}) {
     if (!isSupabaseConfigured) return [];
+    const { limit = 250 } = options;
     try {
       const { data, error } = await supabase
         .from("supplier_payments")
         .select("*, suppliers(name)")
-        .order("created_at", { ascending: false });
+        .order("created_at", { ascending: false })
+        .limit(limit);
 
       if (error) throw error;
       return (data || []).map((p) => ({
