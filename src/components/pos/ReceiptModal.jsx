@@ -1,8 +1,13 @@
 import { useEffect } from "react";
 import { CheckCircle, HandCoins, Money, Printer, ShareNetwork, WhatsappLogo, X } from "@phosphor-icons/react";
 import { fmtDateTime, money, qtyText } from "../../lib/format.js";
+import { useStore } from "../../lib/store.jsx";
 
 export default function ReceiptModal({ sale, onClose }) {
+  const store = useStore();
+  const biz = store?.businessSettings || {};
+  const bizName = biz.businessName || "Mi Carnicería";
+  const bizFooter = biz.receiptFooter || "Comprobante interno no válido como factura. ¡Gracias por su compra!";
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === "Escape" || e.key === "Enter") {
@@ -30,7 +35,8 @@ export default function ReceiptModal({ sale, onClose }) {
       .join("\n");
 
     const text =
-      `🥩 *CARNICERÍA - COMPROBANTE DE COMPRA*\n` +
+      `🥩 *${bizName.toUpperCase()} - COMPROBANTE INTERNO*\n` +
+      `_(Documento no válido como factura)_\n` +
       `📅 Fecha: ${fmtDateTime(sale.date)}\n` +
       `👤 Cliente: ${sale.customer?.name || "Consumidor Final"}\n` +
       (sale.customer?.dni ? `🪪 DNI: ${sale.customer.dni}\n` : "") +
@@ -41,7 +47,8 @@ export default function ReceiptModal({ sale, onClose }) {
       `💳 Pago: ${sale.method}` +
       (isCash && sale.tendered > sale.total ? ` (Pagó con ${money(sale.tendered)} - Vuelto: ${money(sale.change)})` : "") +
       (isFiado && sale.newBalance ? `\n⚠️ Saldo pendiente total: ${money(sale.newBalance)}` : "") +
-      `\n\n¡Muchas gracias por su compra!`;
+      (biz.paymentAlias ? `\n🏦 Alias para transferencias: *${biz.paymentAlias}*` : "") +
+      `\n\n${bizFooter}`;
 
     const phone = sale.customer?.phone ? sale.customer.phone.replace(/[^\d]/g, "") : "";
     const url = phone
@@ -132,11 +139,21 @@ export default function ReceiptModal({ sale, onClose }) {
             className="rounded-2xl border border-dashed border-zinc-300 bg-zinc-50/80 p-4 font-mono text-xs text-zinc-800 shadow-inner dark:border-zinc-700 dark:bg-zinc-950/60 dark:text-zinc-200"
           >
             <div className="border-b border-dashed border-zinc-300 pb-2.5 text-center dark:border-zinc-700">
-              <h3 className="font-sans text-base font-black tracking-tight text-zinc-950 dark:text-zinc-50">
-                CARNICERÍA
+              <h3 className="font-sans text-base font-black tracking-tight text-zinc-950 dark:text-zinc-50 uppercase">
+                {bizName}
               </h3>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Sistema de Mostrador</p>
-              <p className="mt-1 text-[11px]">{fmtDateTime(sale.date)}</p>
+              {biz.address && <p className="text-[10px] text-zinc-500 dark:text-zinc-400">{biz.address}</p>}
+              {(biz.phone || biz.cuit) && (
+                <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                  {biz.phone ? `Tel: ${biz.phone}` : ""}
+                  {biz.phone && biz.cuit ? " · " : ""}
+                  {biz.cuit ? `CUIT: ${biz.cuit}` : ""}
+                </p>
+              )}
+              <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                X — Comprobante no válido como factura
+              </p>
+              <p className="mt-0.5 text-[11px]">{fmtDateTime(sale.date)}</p>
             </div>
 
             <div className="py-2 border-b border-dashed border-zinc-300 dark:border-zinc-700 text-[11px] space-y-0.5">
@@ -188,7 +205,7 @@ export default function ReceiptModal({ sale, onClose }) {
             </div>
 
             <p className="mt-3 text-center text-[10px] text-zinc-500 dark:text-zinc-400">
-              ¡Gracias por su compra!
+              {bizFooter}
             </p>
           </div>
 

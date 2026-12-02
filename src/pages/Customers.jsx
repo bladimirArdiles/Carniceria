@@ -8,7 +8,7 @@ import ConfirmButton from "../components/ui/ConfirmButton.jsx";
 import CustomerForm from "../components/customers/CustomerForm.jsx";
 import PaymentForm from "../components/customers/PaymentForm.jsx";
 
-function Detail({ customer, balance, sales, payments, onBack, onEdit, onPay, onDelete }) {
+function Detail({ customer, balance, sales, payments, businessSettings, onBack, onEdit, onPay, onDelete }) {
   const history = useMemo(() => {
     const s = sales.filter((x) => x.customerId === customer.id).map((x) => ({ kind: "sale", date: x.date, data: x }));
     const p = payments.filter((x) => x.customerId === customer.id).map((x) => ({ kind: "payment", date: x.date, data: x }));
@@ -16,7 +16,11 @@ function Detail({ customer, balance, sales, payments, onBack, onEdit, onPay, onD
   }, [sales, payments, customer.id]);
 
   const cleanPhone = (customer.phone || "").replace(/[^\d]/g, "");
-  const waMessage = `Hola ${customer.name}! Te escribimos de la carnicería para recordarte que tenés un saldo pendiente en tu cuenta de ${money(balance)}. Podés pasar a abonarlo en el local o consultarnos por alias para transferencia. ¡Muchas gracias!`;
+  const bizName = businessSettings?.businessName || "la carnicería";
+  const aliasPart = businessSettings?.paymentAlias
+    ? `Podés pasar a abonarlo en el local o transferir al alias: *${businessSettings.paymentAlias}*.`
+    : "Podés pasar a abonarlo en el local o consultarnos por alias para transferencia.";
+  const waMessage = `Hola ${customer.name}! Te escribimos de ${bizName} para recordarte que tenés un saldo pendiente en tu cuenta de ${money(balance)}. ${aliasPart} ¡Muchas gracias!`;
   const waUrl = `https://wa.me/${cleanPhone.startsWith("54") ? cleanPhone : "549" + cleanPhone}?text=${encodeURIComponent(waMessage)}`;
 
   return (
@@ -158,7 +162,7 @@ function Detail({ customer, balance, sales, payments, onBack, onEdit, onPay, onD
 }
 
 export default function Customers() {
-  const { customers, balances, sales, payments, saveCustomer, deleteCustomer, addPayment, notify } = useStore();
+  const { customers, balances, sales, payments, businessSettings, saveCustomer, deleteCustomer, addPayment, notify } = useStore();
   const [query, setQuery] = useState("");
   const [filterTab, setFilterTab] = useState("all"); // "all" | "debt" | "clean"
   const [selectedId, setSelectedId] = useState(null);
@@ -362,6 +366,7 @@ export default function Customers() {
             balance={balances[selected.id] || 0}
             sales={sales}
             payments={payments}
+            businessSettings={businessSettings}
             onBack={() => setSelectedId(null)}
             onEdit={() => setForm(selected)}
             onPay={() => setPayingCustomer(selected)}

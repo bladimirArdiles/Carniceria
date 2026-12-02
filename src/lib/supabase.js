@@ -19,3 +19,17 @@ export const supabase = isSupabaseConfigured
     })
   : null;
 
+/**
+ * Cliente efímero sin persistencia de sesión (evita cerrar sesión del Admin al dar de alta empleados)
+ */
+export const createEphemeralSupabaseClient = () =>
+  isSupabaseConfigured
+    ? createClient(supabaseUrl, supabaseAnonKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      })
+    : null;
+

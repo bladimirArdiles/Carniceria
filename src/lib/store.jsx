@@ -21,8 +21,19 @@ const Ctx = createContext(null);
 const ToastCtx = createContext(null);
 export const useStore = () => useContext(Ctx);
 export const useToast = () => useContext(ToastCtx);
-export function StoreProvider({ children }) {
 
+export const DEFAULT_BUSINESS_SETTINGS = {
+  businessName: "Mi Carnicería",
+  address: "",
+  phone: "",
+  cuit: "",
+  paymentAlias: "",
+  receiptFooter: "Comprobante interno no válido como factura. ¡Gracias por su compra!",
+  scaleMode: "weight", // "weight" | "price"
+  scalePrefix: "20",   // "20" | "21" | "22"
+};
+
+export function StoreProvider({ children }) {
   const [products, setProducts] = useIndexedCollection("products", []);
   const [customers, setCustomers] = useIndexedCollection("customers", []);
   const [sales, setSales] = useIndexedCollection("sales", []);
@@ -33,6 +44,7 @@ export function StoreProvider({ children }) {
   const [supplierPurchases, setSupplierPurchases] = useIndexedCollection("supplier_purchases", []);
   const [supplierPayments, setSupplierPayments] = useIndexedCollection("supplier_payments", []);
   const [cashClosings, setCashClosings] = useIndexedCollection("cash_closings", []);
+  const [businessSettings, setBusinessSettings] = useIndexedCollection("business_settings", DEFAULT_BUSINESS_SETTINGS);
   const [outbox, setOutbox] = useIndexedCollection("sync_outbox", []);
   const [toast, setToast] = useState(null);
   const [isOnline, setIsOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -198,7 +210,7 @@ export function StoreProvider({ children }) {
         setSyncStatus("syncing");
         await supabaseService.seedCatalogIfEmpty();
 
-        const [prods, custs, sls, pymts, movs, cashMovs, supps, suppPurchs, suppPymts] = await Promise.all([
+        const [prods, custs, sls, pymts, movs, cashMovs, supps, suppPurchs, suppPymts, bizSettings] = await Promise.all([
           supabaseService.getProducts(),
           supabaseService.getCustomers(),
           supabaseService.getSales(),
@@ -208,6 +220,7 @@ export function StoreProvider({ children }) {
           supabaseService.getSuppliers(),
           supabaseService.getSupplierPurchases(),
           supabaseService.getSupplierPayments(),
+          supabaseService.getBusinessSettings(),
         ]);
 
         if (isMounted) {
@@ -220,6 +233,7 @@ export function StoreProvider({ children }) {
           setSuppliers(supps || []);
           setSupplierPurchases(suppPurchs || []);
           setSupplierPayments(suppPymts || []);
+          if (bizSettings) setBusinessSettings((prev) => ({ ...DEFAULT_BUSINESS_SETTINGS, ...prev, ...bizSettings }));
           setSyncStatus("synced");
         }
       } catch (err) {
@@ -1049,10 +1063,37 @@ export function StoreProvider({ children }) {
       }
     },
 
+    async saveBusinessSettings(nextSettings) {
+      const merged = {
+        ...DEFAULT_BUSINESS_SETTINGS,
+        ...businessSettings,
+        ...nextSettings,
+        businessName: (nextSettings?.businessName || DEFAULT_BUSINESS_SETTINGS.businessName).trim(),
+      };
+      setBusinessSettings(merged);
+
+      const isOffline = !isOnline || (typeof navigator !== "undefined" && !navigator.onLine);
+      if (isSupabaseConfigured && !isOffline) {
+        try {
+          const saved = await supabaseService.saveBusinessSettings(merged);
+          if (saved) setBusinessSettings(saved);
+          notify("Configuración del local guardada en Supabase");
+          return saved || merged;
+        } catch (err) {
+          console.warn("No se pudo guardar configuración en Supabase:", err);
+          notify("Configuración guardada localmente (" + parseDatabaseError(err) + ")");
+          return merged;
+        }
+      }
+      notify("Configuración del local guardada");
+      return merged;
+    },
+
     exportAll() {
       return JSON.stringify({
         version: 3,
         exportedAt: new Date().toISOString(),
+        businessSettings,
         products,
         customers,
         sales,
@@ -1069,6 +1110,7 @@ export function StoreProvider({ children }) {
     importAll(json) {
       const d = JSON.parse(json);
       if (!Array.isArray(d.products) || !Array.isArray(d.sales)) throw new Error("Archivo de respaldo no válido");
+      if (d.businessSettings) setBusinessSettings({ ...DEFAULT_BUSINESS_SETTINGS, ...d.businessSettings });
       setProducts(d.products);
       setCustomers(d.customers || []);
       setSales(d.sales);
@@ -1337,6 +1379,7 @@ export function StoreProvider({ children }) {
     supplierPurchases,
     supplierPayments,
     cashClosings,
+    businessSettings: { ...DEFAULT_BUSINESS_SETTINGS, ...(businessSettings || {}) },
     balances,
     outbox,
     outboxCount: outbox ? outbox.length : 0,

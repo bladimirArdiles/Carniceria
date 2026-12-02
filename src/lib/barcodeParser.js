@@ -46,11 +46,12 @@ export function isValidEan13Checksum(code13) {
  * @param {string} mode - 'weight' (gramos) o 'price' (importe)
  * @returns {string} Código EAN-13 completo de 13 dígitos
  */
-export function generateScaleBarcode(plu, grams, mode = "weight") {
+export function generateScaleBarcode(plu, grams, mode = "weight", prefix = "20") {
   try {
+    const safePrefix = ["20", "21", "22"].includes(String(prefix)) ? String(prefix) : "20";
     const safePlu = String(parseInt(plu, 10) || 1).padStart(5, "0").slice(-5);
     const safeVal = String(Math.round(grams || 0)).padStart(5, "0").slice(-5);
-    const body = `20${safePlu}${safeVal}`;
+    const body = `${safePrefix}${safePlu}${safeVal}`;
 
     let sum = 0;
     for (let i = 0; i < 12; i++) {
@@ -88,8 +89,11 @@ export function parseBarcode(rawBarcode, productsList = [], options = {}) {
       return { success: false, error: "Código de barras demasiado corto." };
     }
 
-    // 1. CASO BALANZA: EAN-13 de 13 dígitos que inicia con prefijo '20'
-    if (clean.length === 13 && clean.startsWith("20")) {
+    // 1. CASO BALANZA: EAN-13 de 13 dígitos con prefijo configurado (por defecto '20', soporta '20'/'21'/'22')
+    const scalePrefix = options.scalePrefix && ["20", "21", "22"].includes(String(options.scalePrefix))
+      ? String(options.scalePrefix)
+      : "20";
+    if (clean.length === 13 && (clean.startsWith(scalePrefix) || (!options.scalePrefix && clean.startsWith("20")))) {
       // Validar dígito verificador
       const isChecksumOk = isValidEan13Checksum(clean);
       if (!isChecksumOk) {

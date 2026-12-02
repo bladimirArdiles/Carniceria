@@ -1133,6 +1133,72 @@ export const supabaseService = {
   },
 
   // ==========================================================================
+  // CONFIGURACIÓN DEL LOCAL Y BALANZA
+  // ==========================================================================
+  async getBusinessSettings() {
+    if (!isSupabaseConfigured) return null;
+    try {
+      const { data, error } = await supabase
+        .from("business_settings")
+        .select("*")
+        .eq("id", 1)
+        .single();
+      if (error || !data) return null;
+      return {
+        businessName: data.business_name || "Mi Carnicería",
+        address: data.address || "",
+        phone: data.phone || "",
+        cuit: data.cuit || "",
+        paymentAlias: data.payment_alias || "",
+        receiptFooter:
+          data.receipt_footer ||
+          "Comprobante interno no válido como factura. ¡Gracias por su compra!",
+        scaleMode: data.scale_mode === "price" ? "price" : "weight",
+        scalePrefix: ["20", "21", "22"].includes(data.scale_prefix) ? data.scale_prefix : "20",
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  async saveBusinessSettings(settings) {
+    if (!isSupabaseConfigured) return null;
+    const payload = {
+      id: 1,
+      business_name: (settings.businessName || "Mi Carnicería").trim(),
+      address: (settings.address || "").trim(),
+      phone: (settings.phone || "").trim(),
+      cuit: (settings.cuit || "").trim(),
+      payment_alias: (settings.paymentAlias || "").trim(),
+      receipt_footer: (
+        settings.receiptFooter ||
+        "Comprobante interno no válido como factura. ¡Gracias por su compra!"
+      ).trim(),
+      scale_mode: settings.scaleMode === "price" ? "price" : "weight",
+      scale_prefix: ["20", "21", "22"].includes(settings.scalePrefix) ? settings.scalePrefix : "20",
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase
+      .from("business_settings")
+      .upsert(payload, { onConflict: "id" })
+      .select()
+      .single();
+
+    if (error) throw error;
+    return {
+      businessName: data.business_name,
+      address: data.address || "",
+      phone: data.phone || "",
+      cuit: data.cuit || "",
+      paymentAlias: data.payment_alias || "",
+      receiptFooter: data.receipt_footer || "",
+      scaleMode: data.scale_mode,
+      scalePrefix: data.scale_prefix,
+    };
+  },
+
+  // ==========================================================================
   // SEMBRADO INICIAL
   // ==========================================================================
   async seedCatalogIfEmpty() {

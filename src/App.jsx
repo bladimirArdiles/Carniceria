@@ -5,6 +5,7 @@ import {
   ChartBar,
   CloudCheck,
   CloudSlash,
+  Gear,
   HardDrives,
   Moon,
   Package,
@@ -23,6 +24,7 @@ import Counter from "./pages/Counter.jsx";
 import Login from "./pages/Login.jsx";
 import ErrorBoundary from "./components/ui/ErrorBoundary.jsx";
 import SyncQueueModal from "./components/layout/SyncQueueModal.jsx";
+import SettingsModal from "./components/settings/SettingsModal.jsx";
 
 // Code splitting dinámico: carga diferida para módulos secundarios pesados
 const Stock = lazy(() => import("./pages/Stock.jsx"));
@@ -57,7 +59,9 @@ function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
   const [tab, setTab] = useState(availableTabs[0]?.id || "counter");
   const [full, setFull] = useState(false);
   const [queueModalOpen, setQueueModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const {
+    businessSettings,
     syncStatus,
     syncWithSupabase,
     syncAllLocalToSupabase,
@@ -81,6 +85,11 @@ function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
     window.addEventListener("ca:storage-full", h);
     return () => window.removeEventListener("ca:storage-full", h);
   }, []);
+
+  useEffect(() => {
+    const name = businessSettings?.businessName || "Carnicería";
+    document.title = `${name} - Mostrador`;
+  }, [businessSettings?.businessName]);
 
   const current = availableTabs.find((t) => t.id === tab) || availableTabs[0];
   const Page = current.Page;
@@ -202,6 +211,17 @@ function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
               </span>
             </div>
 
+            {userRole === "admin" && (
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Configuración del local y usuarios"
+                title="Configuración del local y usuarios"
+                onClick={() => setSettingsModalOpen(true)}
+              >
+                <Gear size={22} weight="bold" />
+              </button>
+            )}
             <button className="btn-icon" aria-label="Cambiar tema" onClick={onToggleTheme}>
               <Sun size={22} weight="bold" className="hidden dark:block" />
               <Moon size={22} weight="bold" className="dark:hidden" />
@@ -284,6 +304,13 @@ function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
           onClearQueue={userRole === "admin" ? clearOutbox : undefined}
           onResetLocal={userRole === "admin" ? resetLocalDatabase : undefined}
           onClose={() => setQueueModalOpen(false)}
+        />
+      )}
+
+      {settingsModalOpen && userRole === "admin" && (
+        <SettingsModal
+          currentUser={currentUser}
+          onClose={() => setSettingsModalOpen(false)}
         />
       )}
     </div>

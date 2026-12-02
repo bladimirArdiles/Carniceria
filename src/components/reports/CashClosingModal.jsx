@@ -2,8 +2,11 @@ import { useMemo, useState } from "react";
 import { Check, CheckCircle, CircleNotch, CurrencyDollar, Money, Printer, Scales, Warning, WarningCircle, X } from "@phosphor-icons/react";
 import Modal from "../ui/Modal.jsx";
 import { fmtDateTime, fmtLongDate, money, num } from "../../lib/format.js";
+import { useStore } from "../../lib/store.jsx";
 
 export default function CashClosingModal({ sales, payments, cashMovements = [], dateLabel, onClose, onSaveClosing }) {
+  const store = useStore();
+  const biz = store?.businessSettings || {};
   const [countedCash, setCountedCash] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -299,8 +302,10 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
         {/* Sección térmica oculta en pantalla, visible al imprimir con @media print */}
         <div className="hidden print:block font-mono text-xs text-black p-4 space-y-2">
           <div className="text-center border-b pb-2">
-            <p className="text-base font-black">CARNICERÍA TRADICIONAL</p>
-            <p className="text-sm font-bold">CIERRE DE CAJA (REPORTE Z)</p>
+            <p className="text-base font-black uppercase">{biz.businessName || "Mi Carnicería"}</p>
+            {biz.address && <p className="text-[10px]">{biz.address}</p>}
+            {biz.cuit && <p className="text-[10px]">CUIT: {biz.cuit}</p>}
+            <p className="text-sm font-bold">CIERRE DE CAJA INTERNO (REPORTE Z)</p>
             <p>{fmtDateTime(new Date().toISOString())}</p>
             <p>Período: {dateLabel}</p>
           </div>

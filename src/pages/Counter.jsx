@@ -24,7 +24,7 @@ export const getProductCategory = (p) => {
 };
 
 export default function Counter({ currentUser } = {}) {
-  const { products, customers, balances, sales, completeSale, addCashMovement, notify } = useStore();
+  const { products, customers, balances, sales, businessSettings, completeSale, addCashMovement, notify } = useStore();
   const isAdmin = currentUser?.rawRole === "admin" || currentUser?.role === "Administrador";
   const [lines, setLines] = useState([]);
   const [query, setQuery] = useState("");
@@ -109,7 +109,10 @@ export default function Counter({ currentUser } = {}) {
   // Procesador central de lecturas de código de barras y balanza
   const handleBarcodeScan = useCallback((rawBarcode) => {
     try {
-      const res = parseBarcode(rawBarcode, products);
+      const res = parseBarcode(rawBarcode, products, {
+        scaleMode: businessSettings?.scaleMode || "weight",
+        scalePrefix: businessSettings?.scalePrefix || "20",
+      });
       if (!res.success) {
         playScannerBeep("error");
         notify(`⚠️ Balanza: ${res.error}`);
@@ -125,7 +128,7 @@ export default function Counter({ currentUser } = {}) {
       playScannerBeep("error");
       notify("Error al leer código de barras de balanza");
     }
-  }, [products, notify]);
+  }, [products, businessSettings?.scaleMode, businessSettings?.scalePrefix, notify]);
 
   // Hook pasivo de captura ultrarrápida de escáner USB/Bluetooth
   useBarcodeScanner(handleBarcodeScan, {

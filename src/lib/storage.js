@@ -15,6 +15,7 @@ export const STORAGE_KEYS = [
   "supplier_purchases",
   "supplier_payments",
   "cash_closings",
+  "business_settings",
 ];
 
 // Limpieza automática inmediata de datos comerciales o sensibles residuales de localStorage

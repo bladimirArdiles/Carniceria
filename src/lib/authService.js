@@ -1,4 +1,4 @@
-import { isSupabaseConfigured, supabase } from "./supabase.js";
+import { createEphemeralSupabaseClient, isSupabaseConfigured, supabase } from "./supabase.js";
 import { AuthError, parseDatabaseError } from "./validation.js";
 
 // Memoria volátil de sesión para evitar almacenar credenciales y tokens en localStorage
@@ -95,6 +95,11 @@ export const authService = {
       .eq("id", data.user.id)
       .single();
 
+    if (profile && profile.is_active === false) {
+      await supabase.auth.signOut();
+      throw new AuthError("Tu cuenta fue desactivada por el Administrador.");
+    }
+
     const rawRole = profile?.role || data.user.user_metadata?.role || "cajero";
     activeSessionMemory = {
       id: data.user.id,
@@ -124,27 +129,132 @@ export const authService = {
   },
 
   /**
-   * Registro de Nuevo Usuario / Empleado en el servidor (Solo Admin)
+   * Listado de empleados registrados en public.profiles (Solo Admin)
+   */
+  async listEmployees() {
+    if (!isSupabaseConfigured || !supabase) return [];
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("id, username, full_name, role, is_active, created_at")
+      .order("created_at", { ascending: true });
+    if (error) throw new AuthError(parseDatabaseError(error));
+    return (data || []).map((p) => ({
+      id: p.id,
+      username: p.username || "operador",
+      fullName: p.full_name || "Operador",
+      role: p.role || "cajero",
+      isActive: p.is_active !== false,
+      createdAt: p.created_at,
+    }));
+  },
+
+  /**
+   * Registro de Nuevo Usuario / Empleado sin cerrar la sesión del Admin
    */
   async createEmployee({ email, password, username, fullName, role = "cajero" }) {
     if (!isSupabaseConfigured || !supabase) {
       throw new AuthError("El backend Supabase no está configurado.");
     }
 
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
+    const cleanUsername = (username || "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "");
+    if (!cleanUsername || cleanUsername.length < 3) {
+      throw new AuthError("El nombre de usuario debe tener al menos 3 caracteres alfanuméricos.");
+    }
+    if (!password || password.trim().length < 6) {
+      throw new AuthError("La contraseña debe tener al menos 6 caracteres.");
+    }
+
+    const finalEmail = email?.trim()
+      ? email.trim().toLowerCase()
+      : `${cleanUsername}@carniceria.com`;
+
+    const ephemeral = createEphemeralSupabaseClient();
+    const { data, error } = await ephemeral.auth.signUp({
+      email: finalEmail,
+      password: password.trim(),
       options: {
         data: {
-          username: username.trim(),
-          full_name: fullName.trim(),
+          username: cleanUsername,
+          full_name: (fullName || cleanUsername).trim(),
           role,
         },
       },
     });
 
     if (error) throw new AuthError(parseDatabaseError(error));
-    return data.user;
+
+    // Asegurar alta/actualización inmediata en public.profiles (usando la sesión del Admin)
+    if (data?.user?.id) {
+      await supabase
+        .from("profiles")
+        .upsert(
+          {
+            id: data.user.id,
+            username: cleanUsername,
+            full_name: (fullName || cleanUsername).trim(),
+            role,
+            is_active: true,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "id" }
+        );
+    }
+
+    return {
+      id: data?.user?.id,
+      email: finalEmail,
+      username: cleanUsername,
+      fullName: (fullName || cleanUsername).trim(),
+      role,
+      isActive: true,
+    };
+  },
+
+  /**
+   * Actualizar rol o estado activo/inactivo de un empleado (Solo Admin)
+   */
+  async updateEmployee({ userId, role, isActive, fullName }) {
+    if (!isSupabaseConfigured || !supabase) {
+      throw new AuthError("El backend Supabase no está configurado.");
+    }
+    try {
+      const { data, error } = await supabase.rpc("rpc_manage_employee_profile", {
+        p_user_id: userId,
+        p_role: role ?? null,
+        p_is_active: typeof isActive === "boolean" ? isActive : null,
+        p_full_name: fullName ?? null,
+      });
+      if (!error && data) return data;
+      if (error && error.code !== "PGRST202" && !error.message?.includes("Could not find the function")) {
+        throw error;
+      }
+    } catch (rpcErr) {
+      if (rpcErr.code === "42501" || rpcErr.code === "20080" || rpcErr.code === "20081") {
+        throw new AuthError(rpcErr.message);
+      }
+    }
+
+    // Fallback REST en public.profiles
+    const updates = { updated_at: new Date().toISOString() };
+    if (role) updates.role = role;
+    if (typeof isActive === "boolean") updates.is_active = isActive;
+    if (fullName) updates.full_name = fullName.trim();
+
+    const { data, error } = await supabase
+      .from("profiles")
+      .update(updates)
+      .eq("id", userId)
+      .select("id, username, full_name, role, is_active")
+      .single();
+
+    if (error) throw new AuthError(parseDatabaseError(error));
+    return {
+      id: data.id,
+      username: data.username,
+      fullName: data.full_name,
+      role: data.role,
+      isActive: data.is_active !== false,
+    };
   },
 
   /**
