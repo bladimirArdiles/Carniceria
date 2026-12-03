@@ -111,9 +111,16 @@ export default function SupplierForm({ supplier, onSave, onDelete, onClose }) {
         <div className="flex gap-2.5 pt-2">
           {supplier && onDelete && (
             <ConfirmButton
-              type="button"
-              className="btn-danger flex-1 font-bold"
-              confirmText="¿Confirmar baja?"
+              className="flex-1 font-bold"
+              label="Dar de baja proveedor"
+              confirmTitle={`¿Dar de baja al proveedor "${supplier.name}"?`}
+              confirmMessage="El proveedor dejará de figurar en tu cartera activa de Cuentas por Pagar."
+              consequences={[
+                "Su saldo pendiente dejará de sumarse en el indicador de deuda total a proveedores.",
+                "En el historial de facturas y pagos ya no se vinculará su ficha activa.",
+                "No podrás registrarle nuevas compras ni pagos salvo que lo vuelvas a dar de alta.",
+              ]}
+              confirmActionText="Sí, dar de baja"
               onConfirm={() => onDelete(supplier.id)}
             >
               <Trash size={18} weight="bold" />

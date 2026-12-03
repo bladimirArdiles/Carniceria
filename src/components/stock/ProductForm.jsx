@@ -142,7 +142,21 @@ export default function ProductForm({ product, onSave, onDelete, onClose }) {
         )}
         {error && <p role="alert" className="text-sm font-bold text-red-700 dark:text-red-400">{error}</p>}
         <div className="flex gap-3">
-          {product && <ConfirmButton className="!h-16" label="Eliminar producto" onConfirm={() => onDelete(product.id)} />}
+          {product && (
+            <ConfirmButton
+              className="!h-16"
+              label="Eliminar producto"
+              confirmTitle={`¿Eliminar el corte "${product.name}"?`}
+              confirmMessage="El corte se dará de baja del catálogo activo de la carnicería."
+              consequences={[
+                "Desaparecerá del Mostrador y ya no podrá agregarse a nuevos tickets de venta.",
+                "Si tiene código PLU o código de barras de balanza, el escáner dejará de reconocer sus etiquetas.",
+                "Su stock actual dejará de contabilizarse en el valor total del inventario en mostrador.",
+              ]}
+              confirmActionText="Sí, eliminar corte"
+              onConfirm={() => onDelete(product.id)}
+            />
+          )}
           <button type="submit" className="btn-primary h-16 flex-1 text-lg"><Check size={24} weight="bold" />Guardar</button>
         </div>
       </form>

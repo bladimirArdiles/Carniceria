@@ -180,7 +180,12 @@ export default function SyncQueueModal({
             {isAdmin && outbox.length > 0 && onClearQueue && (
               <button
                 type="button"
-                onClick={onClearQueue}
+                onClick={() => {
+                  const ok = window.confirm(
+                    `¿Descartar las ${outbox.length} operaciones pendientes en cola?\n\n⚠️ ADVERTENCIA:\n• Las ventas, cobros o movimientos en cola NO se enviarán a Supabase.\n• Esos datos podrían perderse en otros dispositivos y generar descuadres en Reportes o Stock.`
+                  );
+                  if (ok) onClearQueue();
+                }}
                 className="text-[11px] font-bold text-red-600 hover:underline flex items-center gap-1"
               >
                 <Trash size={12} />

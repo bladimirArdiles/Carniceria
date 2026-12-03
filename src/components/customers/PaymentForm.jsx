@@ -8,6 +8,7 @@ export default function PaymentForm({ customer, balance, onSave, onClose }) {
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState("Efectivo");
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const value = parseFloat(String(amount).replace(",", ".")) || 0;
 
   // Cálculo de nuevo saldo proyectado en tiempo real
@@ -31,11 +32,17 @@ export default function PaymentForm({ customer, balance, onSave, onClose }) {
     return list.slice(0, 4);
   }, [balance]);
 
-  const submit = (e) => {
+  const submit = async (e) => {
     if (e) e.preventDefault();
+    if (submitting) return;
     if (!(value > 0)) return setError("Ingresá un monto mayor a 0.");
     if (value > balance) return setError(`El pago supera la deuda (${money(balance)}).`);
-    onSave({ customerId: customer.id, amount: Math.round(value), method });
+    setSubmitting(true);
+    try {
+      await onSave({ customerId: customer.id, amount: Math.round(value), method });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (

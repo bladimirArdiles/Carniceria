@@ -1116,7 +1116,20 @@ export default function Reports() {
                   >
                     <Printer size={18} weight="bold" />
                   </button>
-                  <ConfirmButton label="Anular venta y devolver stock" onConfirm={() => { voidSale(v.id); notify("Venta anulada, stock devuelto"); }} />
+                  <ConfirmButton
+                    label="Anular venta y devolver stock"
+                    confirmTitle={`¿Anular venta de ${money(v.total)}?`}
+                    confirmMessage="La venta quedará marcada como anulada en la bitácora de auditoría."
+                    consequences={[
+                      "Se devolverá automáticamente al inventario el stock de todos los cortes de este ticket.",
+                      v.method === "Fiado"
+                        ? "Al ser una venta a Fiado, se descontará este monto de la deuda actual del cliente."
+                        : "El importe dejará de contabilizarse en el Cierre Z y en la caja del período.",
+                      "Esta venta dejará de sumarse en las estadísticas del día, mes y año.",
+                    ]}
+                    confirmActionText="Sí, anular venta"
+                    onConfirm={() => { voidSale(v.id); notify("Venta anulada, stock devuelto"); }}
+                  />
                 </li>
               ))}
             </ul>

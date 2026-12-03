@@ -103,6 +103,14 @@ function Detail({ customer, balance, sales, payments, businessSettings, onBack, 
           <ConfirmButton
             className="!h-16"
             label="Eliminar cliente"
+            confirmTitle={`¿Eliminar al cliente "${customer.name}"?`}
+            confirmMessage="Esta acción dará de baja la ficha del cliente en el sistema."
+            consequences={[
+              "Perderás el acceso a su ficha y a su historial de compras y pagos en la sección Clientes.",
+              "Su nombre dejará de mostrarse en las ventas del día, mes y año en Reportes (figurará como Mostrador).",
+              "No podrás volver a asignarle ventas a fiado a menos que lo registres nuevamente desde cero.",
+            ]}
+            confirmActionText="Sí, eliminar cliente"
             disabled={balance > 0}
             onConfirm={onDelete}
           />
