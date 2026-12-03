@@ -1,7 +1,27 @@
 -- ============================================================================
--- REPARACIÓN DE SINCRONIZACIÓN: ENUMS (payment_method / movement_type) Y cash_closings
+-- REPARACIÓN DE SINCRONIZACIÓN: TRIGGERS DUPLICADOS, ENUMS Y cash_closings
 -- Ejecutar en Supabase -> SQL Editor (New Query)
 -- ============================================================================
+
+-- 0. ELIMINAR TRIGGERS ANTIGUOS QUE DUPLICABAN DESCUENTOS DE SALDO / STOCK
+-- (Evita que al pagar un fiado se descuente el doble: una vez en el RPC y otra vez en un trigger viejo)
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN (
+        SELECT t.tgname, c.relname
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND NOT t.tgisinternal
+          AND c.relname IN ('customer_payments', 'sales', 'sale_items', 'inventory_movements')
+          AND t.tgname NOT LIKE '%updated_at%'
+    ) LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.%I;', r.tgname, r.relname);
+    END LOOP;
+END $$;
 
 -- 1. ASEGURAR COLUMNAS DE public.cash_closings
 ALTER TABLE IF EXISTS public.cash_closings ADD COLUMN IF NOT EXISTS date TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW());
@@ -48,6 +68,7 @@ DECLARE
     v_role TEXT := public.get_my_role();
     v_can_override BOOLEAN := FALSE;
     v_method_udt TEXT;
+    v_unit_udt TEXT;
 BEGIN
     IF v_current_user_id IS NULL OR v_role IS NULL THEN
         RAISE EXCEPTION 'Sesión no autenticada o cuenta inactiva.' USING ERRCODE = '42501';
@@ -88,6 +109,12 @@ BEGIN
     v_method_udt := (
         SELECT c.udt_name FROM information_schema.columns c
         WHERE c.table_schema = 'public' AND c.table_name = 'sales' AND c.column_name = 'method'
+        LIMIT 1
+    );
+
+    v_unit_udt := (
+        SELECT c.udt_name FROM information_schema.columns c
+        WHERE c.table_schema = 'public' AND c.table_name = 'sale_items' AND c.column_name = 'unit'
         LIMIT 1
     );
 
@@ -142,12 +169,23 @@ BEGIN
                 updated_at = v_now
             WHERE id = v_item.productId;
 
-            INSERT INTO public.sale_items (
-                sale_id, product_id, product_name, unit, unit_price, unit_cost, quantity, total_price, created_at
-            ) VALUES (
-                v_sale_id, v_item.productId, COALESCE(v_prod_name, v_item.name),
-                COALESCE(v_prod_unit, v_item.unit, 'kg'), v_effective_price, v_prod_cost, v_item.qty, v_line_total, v_now
-            );
+            IF v_unit_udt = 'measurement_unit' THEN
+                EXECUTE '
+                    INSERT INTO public.sale_items (
+                        sale_id, product_id, product_name, unit, unit_price, unit_cost, quantity, total_price, created_at
+                    ) VALUES (
+                        $1, $2, $3, $4::public.measurement_unit, $5, $6, $7, $8, $9
+                    )
+                ' USING v_sale_id, v_item.productId, COALESCE(v_prod_name, v_item.name),
+                        COALESCE(v_prod_unit::text, v_item.unit, 'kg'), v_effective_price, v_prod_cost, v_item.qty, v_line_total, v_now;
+            ELSE
+                INSERT INTO public.sale_items (
+                    sale_id, product_id, product_name, unit, unit_price, unit_cost, quantity, total_price, created_at
+                ) VALUES (
+                    v_sale_id, v_item.productId, COALESCE(v_prod_name, v_item.name),
+                    COALESCE(v_prod_unit, v_item.unit, 'kg'), v_effective_price, v_prod_cost, v_item.qty, v_line_total, v_now
+                );
+            END IF;
         ELSE
             IF v_item.price IS NULL OR v_item.price <= 0 THEN
                 RAISE EXCEPTION 'Precio inválido para producto %.', v_item.name USING ERRCODE = '20004';
@@ -155,12 +193,23 @@ BEGIN
             v_line_total := ROUND(v_item.qty * v_item.price);
             v_total := v_total + v_line_total;
 
-            INSERT INTO public.sale_items (
-                sale_id, product_name, unit, unit_price, unit_cost, quantity, total_price, created_at
-            ) VALUES (
-                v_sale_id, v_item.name, COALESCE(v_item.unit, 'kg'),
-                v_item.price, 0, v_item.qty, v_line_total, v_now
-            );
+            IF v_unit_udt = 'measurement_unit' THEN
+                EXECUTE '
+                    INSERT INTO public.sale_items (
+                        sale_id, product_name, unit, unit_price, unit_cost, quantity, total_price, created_at
+                    ) VALUES (
+                        $1, $2, $3::public.measurement_unit, $4, 0, $5, $6, $7
+                    )
+                ' USING v_sale_id, v_item.name, COALESCE(v_item.unit, 'kg'),
+                        v_item.price, v_item.qty, v_line_total, v_now;
+            ELSE
+                INSERT INTO public.sale_items (
+                    sale_id, product_name, unit, unit_price, unit_cost, quantity, total_price, created_at
+                ) VALUES (
+                    v_sale_id, v_item.name, COALESCE(v_item.unit, 'kg'),
+                    v_item.price, 0, v_item.qty, v_line_total, v_now
+                );
+            END IF;
         END IF;
     END LOOP;
 
