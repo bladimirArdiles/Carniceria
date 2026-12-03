@@ -62,18 +62,27 @@ export function useStored(key, initial) {
  * para operar como réplica offline/local sin contaminar localStorage.
  */
 export function useIndexedCollection(key, initialValue) {
-  const [value, setValue] = useState(initialValue);
+  const [value, setValueState] = useState(initialValue);
   const [isLoaded, setIsLoaded] = useState(false);
+  const hasExternalWriteRef = useRef(false);
   const debounceTimerRef = useRef(null);
 
+  const setValue = useRef((next) => {
+    hasExternalWriteRef.current = true;
+    setValueState(next);
+  }).current;
+
   // Carga asíncrona exclusiva desde IndexedDB al montar
+  // Si Supabase o una mutación del usuario ya escribió datos frescos, NO sobrescribirlos con caché vieja.
   useEffect(() => {
     let isMounted = true;
     async function loadFromIndexedDB() {
       try {
         const stored = await idbGet(key, initialValue);
-        if (isMounted && stored !== undefined && stored !== null) {
-          setValue(stored);
+        if (isMounted) {
+          if (!hasExternalWriteRef.current && stored !== undefined && stored !== null) {
+            setValueState(stored);
+          }
           setIsLoaded(true);
         }
       } catch (err) {

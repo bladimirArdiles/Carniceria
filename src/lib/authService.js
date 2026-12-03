@@ -294,6 +294,37 @@ export const authService = {
   },
 
   /**
+   * Eliminar permanentemente la cuenta de un trabajador vía RPC auditada (Solo Admin)
+   */
+  async deleteEmployee(userId) {
+    if (!isSupabaseConfigured || !supabase) {
+      throw new AuthError("El backend Supabase no está configurado.");
+    }
+    if (!userId) {
+      throw new AuthError("Identificador de empleado inválido.");
+    }
+
+    const { data, error } = await supabase.rpc("rpc_delete_employee", {
+      p_user_id: userId,
+    });
+
+    if (error) {
+      if (error.code === "PGRST202" || error.message?.includes("Could not find the function")) {
+        throw new AuthError(
+          "Falta ejecutar el script SQL actualizado (supabase/settings_and_users.sql) para habilitar el borrado de usuarios."
+        );
+      }
+      const knownCodes = new Set(["42501", "20082", "20084", "20085", "20086"]);
+      if (knownCodes.has(error.code)) {
+        throw new AuthError(error.message);
+      }
+      throw new AuthError(parseDatabaseError(error));
+    }
+
+    return data;
+  },
+
+  /**
    * Suscripción a eventos de autenticación y refresco automático de tokens JWT
    */
   onAuthStateChange(callback) {

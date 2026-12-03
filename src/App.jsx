@@ -302,6 +302,7 @@ function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
           isOnline={isOnline}
           isAdmin={isAdmin}
           onSync={flushOutbox}
+          onPullFromCloud={syncWithSupabase}
           onSyncAll={isAdmin ? syncAllLocalToSupabase : undefined}
           onClearQueue={isAdmin ? clearOutbox : undefined}
           onResetLocal={isAdmin ? resetLocalDatabase : undefined}

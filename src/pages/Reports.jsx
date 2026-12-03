@@ -45,6 +45,42 @@ const MONTHS = [
   { value: "12", label: "Diciembre" },
 ];
 
+const ROLE_LABELS_ES = {
+  admin: "Administrador",
+  cajero: "Cajero",
+  stock: "Encargado de Stock",
+};
+
+const AUDIT_ACTION_LABELS_ES = {
+  CREATE_SALE: "Venta Registrada",
+  VOID_SALE: "Venta Anulada",
+  BULK_PRICE_UPDATE: "Ajuste Masivo de Precios",
+  CUSTOMER_PAYMENT: "Cobro de Cuenta Corriente",
+  STOCK_MOVEMENT: "Movimiento de Stock",
+  CASH_EXPENSE: "Retiro / Gasto de Caja",
+  CASH_INFLOW: "Ingreso de Caja",
+  SAVE_SUPPLIER: "Proveedor Guardado",
+  ADD_SUPPLIER_PURCHASE: "Compra a Proveedor",
+  ADD_SUPPLIER_PAYMENT: "Pago a Proveedor",
+  MANAGE_EMPLOYEE: "Gestión de Usuario",
+  DELETE_EMPLOYEE: "Usuario Eliminado",
+  UPDATE_BUSINESS_SETTINGS: "Configuración del Local",
+};
+
+const getAuditActionLabel = (action = "") => {
+  if (AUDIT_ACTION_LABELS_ES[action]) return AUDIT_ACTION_LABELS_ES[action];
+  if (action.includes("VOID")) return "Venta Anulada";
+  if (action.includes("PRICE")) return "Ajuste Masivo de Precios";
+  if (action.includes("PAYMENT") && !action.includes("SUPPLIER")) return "Cobro de Cuenta Corriente";
+  if (action.includes("SUPPLIER")) return "Operación con Proveedor";
+  if (action.includes("STOCK") || action.includes("INVENTORY") || action.includes("YIELD")) return "Movimiento de Stock";
+  if (action.includes("EMPLOYEE")) return "Gestión de Usuario";
+  if (action.includes("BUSINESS_SETTINGS")) return "Configuración del Local";
+  return action;
+};
+
+const formatRoleEs = (role) => ROLE_LABELS_ES[role] || role || "Sin rol";
+
 function Metric({ label, value, hint }) {
   return (
     <div className="card">
@@ -413,7 +449,7 @@ export default function Reports() {
       }
       return [
         sanitizeCsvCell(fmtDateTime(log.created_at)),
-        sanitizeCsvCell(log.action),
+        sanitizeCsvCell(getAuditActionLabel(log.action)),
         sanitizeCsvCell(log.entity_name || ""),
         sanitizeCsvCell(detailStr),
       ];
@@ -437,6 +473,7 @@ export default function Reports() {
     if (auditFilter === "CUSTOMER_PAYMENT") return auditLogs.filter((l) => l.action.includes("PAYMENT") && !l.action.includes("SUPPLIER"));
     if (auditFilter === "SUPPLIER") return auditLogs.filter((l) => l.action.includes("SUPPLIER"));
     if (auditFilter === "STOCK") return auditLogs.filter((l) => l.action.includes("STOCK") || l.action.includes("INVENTORY") || l.action.includes("YIELD"));
+    if (auditFilter === "ADMIN") return auditLogs.filter((l) => l.action.includes("EMPLOYEE") || l.action.includes("BUSINESS_SETTINGS"));
     return auditLogs;
   }, [auditLogs, auditFilter]);
 
@@ -1160,6 +1197,7 @@ export default function Reports() {
                 { id: "CUSTOMER_PAYMENT", label: "💵 Cobros Fiados" },
                 { id: "SUPPLIER", label: "🚚 Proveedores" },
                 { id: "STOCK", label: "📦 Stock y Desposte" },
+                { id: "ADMIN", label: "⚙️ Usuarios y Ajustes" },
               ].map((f) => (
                 <button
                   key={f.id}
@@ -1192,6 +1230,11 @@ export default function Reports() {
                   const isPayment = log.action.includes("PAYMENT") && !log.action.includes("SUPPLIER");
                   const isSupplier = log.action.includes("SUPPLIER");
                   const isStock = log.action.includes("STOCK") || log.action.includes("INVENTORY") || log.action.includes("YIELD");
+                  const isEmployee = log.action === "MANAGE_EMPLOYEE";
+                  const isDeleteEmployee = log.action === "DELETE_EMPLOYEE";
+                  const isSettings = log.action === "UPDATE_BUSINESS_SETTINGS";
+                  const isSale = log.action === "CREATE_SALE";
+                  const isCashMov = log.action === "CASH_EXPENSE" || log.action === "CASH_INFLOW";
 
                   const d = typeof log.details === "object" && log.details !== null ? log.details : {};
 
@@ -1201,28 +1244,18 @@ export default function Reports() {
                         <div className="flex items-center gap-2">
                           <span
                             className={`rounded-lg px-2.5 py-0.5 font-mono text-[10px] font-black uppercase tracking-wider ${
-                              isVoid
+                              isVoid || isDeleteEmployee
                                 ? "bg-red-500/20 text-red-700 dark:text-red-300 border border-red-500/30"
-                                : isPrice
+                                : isPrice || isSettings
                                 ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30"
-                                : isPayment
+                                : isPayment || isSale
                                 ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
-                                : isSupplier
+                                : isSupplier || isEmployee
                                 ? "bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30"
                                 : "bg-zinc-200 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200"
                             }`}
                           >
-                            {isVoid
-                              ? "Venta Anulada"
-                              : isPrice
-                              ? "Ajuste Masivo de Precios"
-                              : isPayment
-                              ? "Cobro de Cuenta Corriente"
-                              : isSupplier
-                              ? "Operación con Proveedor"
-                              : isStock
-                              ? "Movimiento de Stock"
-                              : log.action}
+                            {getAuditActionLabel(log.action)}
                           </span>
                         </div>
                         <span className="font-mono text-[11px] font-semibold text-zinc-500">
@@ -1299,7 +1332,105 @@ export default function Reports() {
                         </div>
                       )}
 
-                      {!isVoid && !isPrice && !isPayment && !isSupplier && (
+                      {isEmployee && (
+                        <div className="rounded-xl bg-blue-500/10 p-2.5 border border-blue-500/20 text-blue-950 dark:text-blue-200 space-y-1">
+                          <div className="flex items-center justify-between font-bold">
+                            <span>
+                              Trabajador: <strong>{d.fullName || d.username || "Operador"}</strong>{" "}
+                              {d.username ? <span className="font-mono text-[11px] opacity-75">(@{d.username})</span> : null}
+                            </span>
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-black uppercase ${
+                                d.isActive === false
+                                  ? "bg-red-500/20 text-red-700 dark:text-red-300"
+                                  : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                              }`}
+                            >
+                              {d.isActive === false ? "Desactivado" : "Activo"}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                            Rol asignado:{" "}
+                            <strong className="text-zinc-900 dark:text-zinc-100">
+                              {d.previousRole && d.previousRole !== d.role
+                                ? `${formatRoleEs(d.previousRole)} → ${formatRoleEs(d.role)}`
+                                : formatRoleEs(d.role)}
+                            </strong>
+                          </p>
+                        </div>
+                      )}
+
+                      {isDeleteEmployee && (
+                        <div className="rounded-xl bg-red-500/10 p-2.5 border border-red-500/20 text-red-950 dark:text-red-200 space-y-1">
+                          <div className="flex items-center justify-between font-bold">
+                            <span>
+                              Cuenta eliminada: <strong>{d.fullName || d.username || "Trabajador"}</strong>{" "}
+                              {d.username ? <span className="font-mono text-[11px] opacity-75">(@{d.username})</span> : null}
+                            </span>
+                            <span className="text-[11px] font-bold text-red-700 dark:text-red-300">
+                              {formatRoleEs(d.role)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                            Se revocó el acceso y se eliminó permanentemente el perfil del trabajador.
+                          </p>
+                        </div>
+                      )}
+
+                      {isSettings && (
+                        <div className="rounded-xl bg-amber-500/10 p-2.5 border border-amber-500/20 text-amber-950 dark:text-amber-200 space-y-1">
+                          <div className="flex items-center justify-between font-bold">
+                            <span>Local: <strong>{d.businessName || "Carnicería"}</strong></span>
+                            <span className="font-mono text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                              Balanza: {d.scaleMode === "price" ? "Importe ($)" : "Peso (kg)"} · Prefijo {d.scalePrefix || "20"}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                            Se actualizaron los datos comerciales del local y parámetros de balanza.
+                          </p>
+                        </div>
+                      )}
+
+                      {isSale && (
+                        <div className="rounded-xl bg-emerald-500/10 p-2.5 border border-emerald-500/20 text-emerald-950 dark:text-emerald-200 space-y-1">
+                          <div className="flex items-center justify-between font-bold">
+                            <span>Ticket #{d.ticketNumber || "S/N"} · {d.method || "Efectivo"}</span>
+                            <span className="font-black text-emerald-700 dark:text-emerald-400 text-sm">
+                              {money(d.total || 0)}
+                            </span>
+                          </div>
+                          {d.creditOverrideByAdmin && (
+                            <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                              Excepción de límite de fiado autorizada por Administrador
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {isCashMov && (
+                        <div className="rounded-xl bg-zinc-100 p-2.5 border border-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100 space-y-1">
+                          <div className="flex items-center justify-between font-bold">
+                            <span>Rubro: <strong>{d.category || "Varios"}</strong></span>
+                            <span className={`font-black text-sm ${log.action === "CASH_EXPENSE" ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                              {log.action === "CASH_EXPENSE" ? "-" : "+"}{money(d.amount || 0)}
+                            </span>
+                          </div>
+                          {d.note && <p className="text-[11px] text-zinc-600 dark:text-zinc-400">Nota: {d.note}</p>}
+                        </div>
+                      )}
+
+                      {isStock && !isSupplier && (
+                        <div className="rounded-xl bg-zinc-100 p-2.5 border border-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100 space-y-1">
+                          <div className="flex items-center justify-between font-bold">
+                            <span>Tipo: <strong className="capitalize">{d.type || "ajuste"}</strong></span>
+                            <span className="font-mono font-black">
+                              {Number(d.delta || 0) >= 0 ? `+${d.delta}` : d.delta} (Stock final: {d.resultingStock ?? "-"})
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {!isVoid && !isPrice && !isPayment && !isSupplier && !isEmployee && !isDeleteEmployee && !isSettings && !isSale && !isCashMov && !isStock && (
                         <div className="rounded-xl bg-zinc-100 p-2 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 font-mono text-[11px] break-all">
                           {typeof log.details === "object" ? JSON.stringify(log.details) : String(log.details)}
                         </div>

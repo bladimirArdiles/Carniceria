@@ -31,12 +31,14 @@ export default function SyncQueueModal({
   isOnline,
   isAdmin = false,
   onSync,
+  onPullFromCloud,
   onSyncAll,
   onClearQueue,
   onResetLocal,
   onClose,
 }) {
   const [syncing, setSyncing] = useState(false);
+  const [pulling, setPulling] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncMessage, setSyncMessage] = useState(null);
 
@@ -55,6 +57,11 @@ export default function SyncQueueModal({
           type: "success",
           text: `¡Éxito! Se sincronizaron ${res.successCount} operaciones con Supabase.`,
         });
+      } else {
+        setSyncMessage({
+          type: "success",
+          text: "No quedaron operaciones pendientes en cola.",
+        });
       }
     } catch (err) {
       setSyncMessage({
@@ -63,6 +70,33 @@ export default function SyncQueueModal({
       });
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handlePullNow = async () => {
+    if (!onPullFromCloud) return;
+    setPulling(true);
+    setSyncMessage(null);
+    try {
+      const res = await onPullFromCloud();
+      if (res?.success) {
+        setSyncMessage({
+          type: "success",
+          text: "Datos actualizados desde Supabase correctamente.",
+        });
+      } else {
+        setSyncMessage({
+          type: "error",
+          text: res?.error?.message || "No se pudieron descargar los datos desde Supabase.",
+        });
+      }
+    } catch (err) {
+      setSyncMessage({
+        type: "error",
+        text: err.message || "Error al conectar con Supabase.",
+      });
+    } finally {
+      setPulling(false);
     }
   };
 
@@ -229,6 +263,18 @@ export default function SyncQueueModal({
                   <span>Sincronizar cola pendiente ({outbox.length})</span>
                 </>
               )}
+            </button>
+          )}
+
+          {onPullFromCloud && (
+            <button
+              type="button"
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl border border-zinc-300 bg-white px-4 text-xs font-bold text-zinc-900 transition hover:bg-zinc-100 active:scale-95 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
+              onClick={handlePullNow}
+              disabled={syncing || pulling || syncingAll || !isOnline}
+            >
+              <ArrowsClockwise size={16} weight="bold" className={pulling ? "animate-spin" : ""} />
+              <span>{pulling ? "Actualizando desde Supabase..." : "Actualizar / Descargar datos de Supabase"}</span>
             </button>
           )}
 

@@ -58,7 +58,7 @@ export function StoreProvider({ currentUser = null, children }) {
   const [supplierPayments, setSupplierPayments] = useIndexedCollection("supplier_payments", []);
   const [cashClosings, setCashClosings] = useIndexedCollection("cash_closings", []);
   const [businessSettings, setBusinessSettings] = useIndexedCollection("business_settings", DEFAULT_BUSINESS_SETTINGS);
-  const [outbox, setOutbox] = useIndexedCollection("sync_outbox", []);
+  const [outbox, setOutbox, isOutboxLoaded] = useIndexedCollection("sync_outbox", []);
   const [toast, setToast] = useState(null);
   const [isOnline, setIsOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
   const [syncStatus, setSyncStatus] = useState(
@@ -155,15 +155,15 @@ export function StoreProvider({ currentUser = null, children }) {
         const [prods, custs, supps, suppPurchs, suppPymts] = await Promise.all([
           supabaseService.getProducts(),
           supabaseService.getCustomers(),
-          supabaseService.getSuppliers(),
-          supabaseService.getSupplierPurchases(),
-          supabaseService.getSupplierPayments(),
+          isAdmin ? supabaseService.getSuppliers() : Promise.resolve([]),
+          isAdmin ? supabaseService.getSupplierPurchases() : Promise.resolve([]),
+          isAdmin ? supabaseService.getSupplierPayments() : Promise.resolve([]),
         ]);
         if (prods?.length) setProducts(prods);
         if (custs?.length) setCustomers(custs);
-        if (supps?.length) setSuppliers(supps);
-        if (suppPurchs?.length) setSupplierPurchases(suppPurchs);
-        if (suppPymts?.length) setSupplierPayments(suppPymts);
+        if (isAdmin && supps?.length) setSuppliers(supps);
+        if (isAdmin && suppPurchs?.length) setSupplierPurchases(suppPurchs);
+        if (isAdmin && suppPymts?.length) setSupplierPayments(suppPymts);
       } else if (remaining.length > 0 && lastError) {
         notify(`Aviso: ${remaining.length} op. en cola (${parseDatabaseError(lastError)})`);
       }
@@ -175,6 +175,14 @@ export function StoreProvider({ currentUser = null, children }) {
       isFlushingRef.current = false;
     }
   }, [isSupabaseConfigured, outbox, notify, setOutbox, setSales, setProducts, setCustomers, setSuppliers, setSupplierPurchases, setSupplierPayments]);
+
+  // Auto-vaciar cola pendiente al iniciar la app si hay conexión y ya cargó IndexedDB
+  useEffect(() => {
+    if (!isSupabaseConfigured || !isOutboxLoaded || !isOnline) return;
+    if (outbox && outbox.length > 0) {
+      flushOutbox();
+    }
+  }, [isOutboxLoaded, isOnline]);
 
   // Detector de conexión de red automático (Online / Offline)
   useEffect(() => {
@@ -233,7 +241,7 @@ export function StoreProvider({ currentUser = null, children }) {
         setSyncStatus("syncing");
         await supabaseService.seedCatalogIfEmpty();
 
-        const [prods, custs, sls, pymts, movs, cashMovs, supps, suppPurchs, suppPymts, bizSettings] = await Promise.all([
+        const settled = await Promise.allSettled([
           supabaseService.getProducts(),
           supabaseService.getCustomers(),
           supabaseService.getSales(),
@@ -246,18 +254,27 @@ export function StoreProvider({ currentUser = null, children }) {
           supabaseService.getBusinessSettings(),
         ]);
 
+        const val = (idx, fallback = []) =>
+          settled[idx]?.status === "fulfilled" && settled[idx].value != null ? settled[idx].value : fallback;
+
+        const failedCount = settled.filter((r) => r.status === "rejected").length;
+        if (failedCount > 0) {
+          console.warn("Algunas tablas fallaron al cargar desde Supabase:", settled.filter((r) => r.status === "rejected"));
+        }
+
         if (isMounted) {
-          setProducts(prods || []);
-          setCustomers(custs || []);
-          setSales(sls || []);
-          setPayments(pymts || []);
-          setMovements(movs || []);
-          setCashMovements(cashMovs || []);
-          setSuppliers(isAdmin ? supps || [] : []);
-          setSupplierPurchases(isAdmin ? suppPurchs || [] : []);
-          setSupplierPayments(isAdmin ? suppPymts || [] : []);
+          if (settled[0].status === "fulfilled") setProducts(val(0, []));
+          if (settled[1].status === "fulfilled") setCustomers(val(1, []));
+          if (settled[2].status === "fulfilled") setSales(val(2, []));
+          if (settled[3].status === "fulfilled") setPayments(val(3, []));
+          if (settled[4].status === "fulfilled") setMovements(val(4, []));
+          if (settled[5].status === "fulfilled") setCashMovements(val(5, []));
+          if (settled[6].status === "fulfilled") setSuppliers(isAdmin ? val(6, []) : []);
+          if (settled[7].status === "fulfilled") setSupplierPurchases(isAdmin ? val(7, []) : []);
+          if (settled[8].status === "fulfilled") setSupplierPayments(isAdmin ? val(8, []) : []);
+          const bizSettings = val(9, null);
           if (bizSettings) setBusinessSettings((prev) => ({ ...DEFAULT_BUSINESS_SETTINGS, ...prev, ...bizSettings }));
-          setSyncStatus("synced");
+          setSyncStatus(failedCount === settled.length ? "error" : "synced");
         }
       } catch (err) {
         console.error("Error al sincronizar con Supabase:", err);
@@ -899,24 +916,32 @@ export function StoreProvider({ currentUser = null, children }) {
         setSyncStatus("syncing");
         notify("Sincronizando con Supabase...");
         await flushOutbox();
-        const [prods, custs, sls, pymts, movs, supps, suppPurchs, suppPymts] = await Promise.all([
+        const settled = await Promise.allSettled([
           supabaseService.getProducts(),
           supabaseService.getCustomers(),
           supabaseService.getSales(),
           supabaseService.getPayments(),
           supabaseService.getMovements(),
+          supabaseService.getCashMovements(),
           isAdmin ? supabaseService.getSuppliers() : Promise.resolve([]),
           isAdmin ? supabaseService.getSupplierPurchases() : Promise.resolve([]),
           isAdmin ? supabaseService.getSupplierPayments() : Promise.resolve([]),
+          supabaseService.getBusinessSettings(),
         ]);
-        if (prods?.length) setProducts(prods);
-        if (custs?.length) setCustomers(custs);
-        if (sls?.length) setSales(sls);
-        if (pymts?.length) setPayments(pymts);
-        if (movs?.length) setMovements(movs);
-        if (isAdmin && supps?.length) setSuppliers(supps);
-        if (isAdmin && suppPurchs?.length) setSupplierPurchases(suppPurchs);
-        if (isAdmin && suppPymts?.length) setSupplierPayments(suppPymts);
+        const val = (idx, fallback = []) =>
+          settled[idx]?.status === "fulfilled" && settled[idx].value != null ? settled[idx].value : fallback;
+
+        if (settled[0].status === "fulfilled") setProducts(val(0, []));
+        if (settled[1].status === "fulfilled") setCustomers(val(1, []));
+        if (settled[2].status === "fulfilled") setSales(val(2, []));
+        if (settled[3].status === "fulfilled") setPayments(val(3, []));
+        if (settled[4].status === "fulfilled") setMovements(val(4, []));
+        if (settled[5].status === "fulfilled") setCashMovements(val(5, []));
+        if (settled[6].status === "fulfilled") setSuppliers(isAdmin ? val(6, []) : []);
+        if (settled[7].status === "fulfilled") setSupplierPurchases(isAdmin ? val(7, []) : []);
+        if (settled[8].status === "fulfilled") setSupplierPayments(isAdmin ? val(8, []) : []);
+        const bizSettings = val(9, null);
+        if (bizSettings) setBusinessSettings((prev) => ({ ...DEFAULT_BUSINESS_SETTINGS, ...prev, ...bizSettings }));
         setSyncStatus("synced");
         notify("Base de datos sincronizada con éxito");
         return { success: true };

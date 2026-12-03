@@ -5,6 +5,7 @@ import {
   FloppyDisk,
   Scales,
   Storefront,
+  Trash,
   UserPlus,
   UsersThree,
   WarningCircle,
@@ -41,6 +42,7 @@ export default function SettingsModal({ currentUser, onClose }) {
   // Estado Gestión de Usuarios / Empleados
   const [employees, setEmployees] = useState([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [deletingUserId, setDeletingUserId] = useState(null);
   const [userError, setUserError] = useState("");
   const [creatingUser, setCreatingUser] = useState(false);
   const [newUser, setNewUser] = useState({
@@ -124,6 +126,29 @@ export default function SettingsModal({ currentUser, onClose }) {
       notify(nextActive ? `Cuenta ${emp.username} reactivada.` : `Cuenta ${emp.username} desactivada.`);
     } catch (err) {
       setUserError(err.message || "No se pudo actualizar el estado del empleado.");
+    }
+  };
+
+  const handleDeleteEmployee = async (emp) => {
+    if (emp.id === currentUser?.id) {
+      setUserError("No podés eliminar tu propia cuenta de Administrador.");
+      return;
+    }
+    const confirmed = window.confirm(
+      `¿Eliminar permanentemente la cuenta de "${emp.fullName}" (@${emp.username})?\n\nEsta acción borra su acceso al sistema y queda registrada en la auditoría. Las ventas históricas no se pierden.`
+    );
+    if (!confirmed) return;
+
+    setUserError("");
+    setDeletingUserId(emp.id);
+    try {
+      await authService.deleteEmployee(emp.id);
+      setEmployees((prev) => prev.filter((x) => x.id !== emp.id));
+      notify(`Cuenta @${emp.username} eliminada permanentemente.`);
+    } catch (err) {
+      setUserError(err.message || "No se pudo eliminar la cuenta del trabajador.");
+    } finally {
+      setDeletingUserId(null);
     }
   };
 
@@ -451,17 +476,34 @@ export default function SettingsModal({ currentUser, onClose }) {
                           </select>
 
                           {!isSelf && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleActive(emp)}
-                              className={`h-9 rounded-xl px-3 text-xs font-bold transition active:scale-95 ${
-                                emp.isActive
-                                  ? "border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
-                                  : "border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300"
-                              }`}
-                            >
-                              {emp.isActive ? "Desactivar" : "Activar"}
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleActive(emp)}
+                                disabled={deletingUserId === emp.id}
+                                className={`h-9 rounded-xl px-3 text-xs font-bold transition active:scale-95 ${
+                                  emp.isActive
+                                    ? "border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300"
+                                    : "border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300"
+                                }`}
+                              >
+                                {emp.isActive ? "Desactivar" : "Activar"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteEmployee(emp)}
+                                disabled={deletingUserId === emp.id}
+                                title={`Eliminar cuenta de ${emp.username}`}
+                                aria-label={`Eliminar cuenta de ${emp.username}`}
+                                className="flex h-9 w-9 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-700 transition hover:bg-red-100 active:scale-95 disabled:opacity-50 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+                              >
+                                {deletingUserId === emp.id ? (
+                                  <CircleNotch size={16} className="animate-spin" />
+                                ) : (
+                                  <Trash size={16} weight="bold" />
+                                )}
+                              </button>
+                            </>
                           )}
                         </div>
                       </li>
