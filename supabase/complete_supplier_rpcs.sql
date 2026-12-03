@@ -15,12 +15,17 @@ CREATE OR REPLACE FUNCTION public.rpc_save_supplier(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
     v_id UUID := p_id;
     v_now TIMESTAMPTZ := TIMEZONE('utc', NOW());
     v_current_user_id UUID := auth.uid();
+    v_role TEXT := public.get_my_role();
 BEGIN
+    IF v_current_user_id IS NULL OR v_role IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'Solo un Administrador activo puede gestionar proveedores.' USING ERRCODE = '42501';
+    END IF;
     IF p_name IS NULL OR TRIM(p_name) = '' THEN
         RAISE EXCEPTION 'El nombre del proveedor es obligatorio.' USING ERRCODE = '20070';
     END IF;
@@ -88,15 +93,20 @@ CREATE OR REPLACE FUNCTION public.rpc_add_supplier_purchase(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
     v_purchase_id UUID;
-    v_supplier RECORD;
+    v_supplier_name TEXT;
     v_unpaid NUMERIC;
     v_status TEXT;
     v_now TIMESTAMPTZ := TIMEZONE('utc', NOW());
     v_current_user_id UUID := auth.uid();
+    v_role TEXT := public.get_my_role();
 BEGIN
+    IF v_current_user_id IS NULL OR v_role IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'Solo un Administrador activo puede registrar compras a proveedores.' USING ERRCODE = '42501';
+    END IF;
     -- Idempotencia preventiva ante microcortes
     IF p_client_mutation_id IS NOT NULL THEN
         SELECT id, created_at INTO v_purchase_id, v_now
@@ -127,7 +137,7 @@ BEGIN
     END IF;
 
     -- Bloquear proveedor para evitar inconsistencias de deuda
-    SELECT * INTO v_supplier
+    SELECT name INTO v_supplier_name
     FROM public.suppliers
     WHERE id = p_supplier_id
     FOR UPDATE;
@@ -207,7 +217,7 @@ BEGIN
                 'egreso',
                 'Proveedores',
                 p_paid_amount,
-                'Pago inicial a ' || v_supplier.name || ' (Fact: ' || COALESCE(p_invoice_number, 'S/N') || ')',
+                'Pago inicial a ' || v_supplier_name || ' (Fact: ' || COALESCE(p_invoice_number, 'S/N') || ')',
                 v_current_user_id,
                 v_now
             );
@@ -228,7 +238,7 @@ BEGIN
         'supplier_purchases',
         v_purchase_id,
         jsonb_build_object(
-            'supplierName', v_supplier.name,
+            'supplierName', v_supplier_name,
             'total', p_total,
             'paidAmount', p_paid_amount,
             'unpaidDebt', v_unpaid,
@@ -260,13 +270,19 @@ CREATE OR REPLACE FUNCTION public.rpc_add_supplier_payment(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
     v_payment_id UUID;
-    v_supplier RECORD;
+    v_supplier_name TEXT;
+    v_supplier_balance NUMERIC;
     v_now TIMESTAMPTZ := TIMEZONE('utc', NOW());
     v_current_user_id UUID := auth.uid();
+    v_role TEXT := public.get_my_role();
 BEGIN
+    IF v_current_user_id IS NULL OR v_role IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'Solo un Administrador activo puede registrar pagos a proveedores.' USING ERRCODE = '42501';
+    END IF;
     -- Idempotencia
     IF p_client_mutation_id IS NOT NULL THEN
         SELECT id, created_at INTO v_payment_id, v_now
@@ -288,7 +304,8 @@ BEGIN
     END IF;
 
     -- Bloquear proveedor
-    SELECT * INTO v_supplier
+    SELECT name, COALESCE(balance, 0)
+    INTO v_supplier_name, v_supplier_balance
     FROM public.suppliers
     WHERE id = p_supplier_id
     FOR UPDATE;
@@ -324,7 +341,7 @@ BEGIN
         updated_at = v_now
     WHERE id = p_supplier_id;
 
-    -- Si se pagó una compra específica, actualizar su saldo
+    -- Si se pagó una compra específica, validar pertenencia al proveedor y actualizar saldo
     IF p_purchase_id IS NOT NULL THEN
         UPDATE public.supplier_purchases
         SET paid_amount = ROUND((paid_amount + p_amount)::numeric, 2),
@@ -332,7 +349,12 @@ BEGIN
                 WHEN (paid_amount + p_amount) >= total THEN 'paid'
                 ELSE 'partial'
             END
-        WHERE id = p_purchase_id;
+        WHERE id = p_purchase_id
+          AND supplier_id = p_supplier_id;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'La factura especificada no pertenece al proveedor indicado.' USING ERRCODE = '20077';
+        END IF;
     END IF;
 
     -- Si el pago se realizó en efectivo, registrar el egreso en caja
@@ -348,7 +370,7 @@ BEGIN
             'egreso',
             'Proveedores',
             p_amount,
-            'Pago deuda a ' || v_supplier.name || ' (' || COALESCE(p_notes, '') || ')',
+            'Pago deuda a ' || v_supplier_name || ' (' || COALESCE(p_notes, '') || ')',
             v_current_user_id,
             v_now
         );
@@ -368,11 +390,11 @@ BEGIN
         'supplier_payments',
         v_payment_id,
         jsonb_build_object(
-            'supplierName', v_supplier.name,
+            'supplierName', v_supplier_name,
             'amount', p_amount,
             'method', p_method,
-            'previousBalance', v_supplier.balance,
-            'newBalance', GREATEST(v_supplier.balance - p_amount, 0)
+            'previousBalance', v_supplier_balance,
+            'newBalance', GREATEST(v_supplier_balance - p_amount, 0)
         ),
         v_now
     );
@@ -386,7 +408,7 @@ BEGIN
 END;
 $$;
 
--- 4. Permisos de ejecución para usuarios autenticados y clave pública
+-- 4. Permisos estrictos: revocar PUBLIC/anon y otorgar solo a authenticated y service_role
 DO $$
 DECLARE
     r RECORD;
@@ -408,6 +430,8 @@ BEGIN
         )
         AND pronamespace = 'public'::regnamespace
     ) LOOP
-        EXECUTE 'GRANT EXECUTE ON FUNCTION ' || r.func_signature || ' TO anon, authenticated, service_role;';
+        EXECUTE 'ALTER FUNCTION ' || r.func_signature || ' SET search_path = public;';
+        EXECUTE 'REVOKE ALL ON FUNCTION ' || r.func_signature || ' FROM PUBLIC, anon;';
+        EXECUTE 'GRANT EXECUTE ON FUNCTION ' || r.func_signature || ' TO authenticated, service_role;';
     END LOOP;
 END $$;

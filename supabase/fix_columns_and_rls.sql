@@ -29,7 +29,8 @@ BEGIN
     ALTER TABLE IF EXISTS public.customers ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
 END $$;
 
--- 2. Habilitar políticas RLS abiertas para la terminal de mostrador (anon y authenticated)
+-- 2. Asegurar RLS habilitado y eliminar cualquier política legacy abierta a anon
+-- (Las políticas estrictas por rol se aplican en production_hardening.sql y settings_and_users.sql)
 DO $$
 DECLARE
     t TEXT;
@@ -44,7 +45,6 @@ BEGIN
         IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = t) THEN
             EXECUTE 'ALTER TABLE public.' || quote_ident(t) || ' ENABLE ROW LEVEL SECURITY;';
             EXECUTE 'DROP POLICY IF EXISTS "allow_all_ops_' || t || '" ON public.' || quote_ident(t) || ';';
-            EXECUTE 'CREATE POLICY "allow_all_ops_' || t || '" ON public.' || quote_ident(t) || ' FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);';
         END IF;
     END LOOP;
 END $$;

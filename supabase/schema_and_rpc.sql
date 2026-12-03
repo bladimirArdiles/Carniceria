@@ -103,29 +103,44 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     username TEXT UNIQUE,
     full_name TEXT,
     role TEXT NOT NULL DEFAULT 'cajero' CHECK (role IN ('admin', 'cajero', 'stock')),
+    is_active BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
--- Trigger automático para crear perfil cuando un usuario se registra en Supabase Auth
+-- Trigger automático endurecido: ignora 'role' de raw_user_meta_data para prevenir
+-- escalada de privilegios vía auth.signUp() público y crea perfiles inactivos hasta
+-- activación explícita por un Administrador mediante rpc_manage_employee_profile.
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
+DECLARE
+    v_username TEXT;
+    v_full_name TEXT;
 BEGIN
-    INSERT INTO public.profiles (id, username, full_name, role)
-    VALUES (
-        NEW.id,
-        COALESCE(NEW.raw_user_meta_data->>'username', split_part(NEW.email, '@', 1)),
-        COALESCE(NEW.raw_user_meta_data->>'full_name', 'Operador'),
-        COALESCE(NEW.raw_user_meta_data->>'role', 'cajero')
-    )
-    ON CONFLICT (id) DO UPDATE SET
-        username = EXCLUDED.username,
-        full_name = EXCLUDED.full_name,
-        role = EXCLUDED.role,
-        updated_at = TIMEZONE('utc', NOW());
+    v_username := lower(regexp_replace(
+        COALESCE(NEW.raw_user_meta_data->>'username', split_part(COALESCE(NEW.email, ''), '@', 1)),
+        '[^a-zA-Z0-9._-]',
+        '',
+        'g'
+    ));
+    IF char_length(v_username) < 3 THEN
+        v_username := 'op_' || substr(replace(NEW.id::text, '-', ''), 1, 8);
+    ELSE
+        v_username := left(v_username, 40);
+    END IF;
+
+    v_full_name := left(
+        COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'full_name'), ''), 'Operador'),
+        120
+    );
+
+    INSERT INTO public.profiles (id, username, full_name, role, is_active)
+    VALUES (NEW.id, v_username, v_full_name, 'cajero', false)
+    ON CONFLICT (id) DO NOTHING;
     RETURN NEW;
 END;
 $$;
@@ -187,7 +202,6 @@ BEGIN
         IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = t) THEN
             EXECUTE 'ALTER TABLE public.' || quote_ident(t) || ' ENABLE ROW LEVEL SECURITY;';
             EXECUTE 'DROP POLICY IF EXISTS "allow_all_ops_' || t || '" ON public.' || quote_ident(t) || ';';
-            EXECUTE 'CREATE POLICY "allow_all_ops_' || t || '" ON public.' || quote_ident(t) || ' FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);';
         END IF;
     END LOOP;
 END $$;
@@ -1403,6 +1417,8 @@ BEGIN
         )
         AND pronamespace = 'public'::regnamespace
     ) LOOP
-        EXECUTE 'GRANT EXECUTE ON FUNCTION ' || r.func_signature || ' TO anon, authenticated, service_role;';
+        EXECUTE 'ALTER FUNCTION ' || r.func_signature || ' SET search_path = public;';
+        EXECUTE 'REVOKE ALL ON FUNCTION ' || r.func_signature || ' FROM PUBLIC, anon;';
+        EXECUTE 'GRANT EXECUTE ON FUNCTION ' || r.func_signature || ' TO authenticated, service_role;';
     END LOOP;
 END $$;
