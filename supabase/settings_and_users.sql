@@ -376,4 +376,109 @@ $$;
 REVOKE ALL ON FUNCTION public.rpc_manage_employee_profile(UUID, TEXT, BOOLEAN, TEXT, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.rpc_manage_employee_profile(UUID, TEXT, BOOLEAN, TEXT, TEXT) TO authenticated, service_role;
 
+-- 7. RPC SEGURO PARA ELIMINAR CUENTA DE EMPLEADO (SOLO ADMIN, CON AUDITORÍA)
+CREATE OR REPLACE FUNCTION public.rpc_delete_employee(
+    p_user_id UUID
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_caller_id UUID := auth.uid();
+    v_caller_role TEXT := public.get_my_role();
+    v_target RECORD;
+    v_found BOOLEAN := FALSE;
+    v_other_active_admins INTEGER := 0;
+BEGIN
+    IF v_caller_id IS NULL OR v_caller_role IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'Solo un Administrador puede eliminar cuentas de trabajadores.' USING ERRCODE = '42501';
+    END IF;
+
+    IF p_user_id IS NULL THEN
+        RAISE EXCEPTION 'Identificador de usuario inválido.' USING ERRCODE = '20085';
+    END IF;
+
+    IF p_user_id = v_caller_id THEN
+        RAISE EXCEPTION 'No podés eliminar tu propia cuenta de Administrador.' USING ERRCODE = '20086';
+    END IF;
+
+    -- Bloquear fila del trabajador objetivo
+    SELECT id, username, full_name, role::text AS role, COALESCE(is_active, false) AS is_active
+    INTO v_target
+    FROM public.profiles
+    WHERE id = p_user_id
+    FOR UPDATE;
+
+    IF FOUND THEN
+        v_found := TRUE;
+    END IF;
+
+    IF NOT v_found THEN
+        RAISE EXCEPTION 'Usuario trabajador no encontrado.' USING ERRCODE = '20082';
+    END IF;
+
+    -- Impedir dejar el sistema sin administradores activos
+    IF v_target.role = 'admin' AND v_target.is_active = true THEN
+        v_other_active_admins := (
+            SELECT COUNT(*)
+            FROM public.profiles
+            WHERE role::text = 'admin'
+              AND COALESCE(is_active, false) = true
+              AND id <> p_user_id
+        );
+
+        IF v_other_active_admins < 1 THEN
+            RAISE EXCEPTION 'Debe permanecer al menos un Administrador activo en el sistema.' USING ERRCODE = '20084';
+        END IF;
+    END IF;
+
+    -- Registrar asiento inmutable de auditoría antes de borrar
+    INSERT INTO public.audit_logs (user_id, action, entity_name, entity_id, details)
+    VALUES (
+        v_caller_id,
+        'DELETE_EMPLOYEE',
+        'profiles',
+        p_user_id,
+        jsonb_build_object(
+            'username', v_target.username,
+            'fullName', v_target.full_name,
+            'role', v_target.role
+        )
+    );
+
+    -- Revocar sesiones activas inmediatamente
+    BEGIN
+        DELETE FROM auth.sessions WHERE user_id = p_user_id;
+    EXCEPTION
+        WHEN undefined_table OR insufficient_privilege THEN
+            NULL;
+    END;
+
+    -- Eliminar perfil y cuenta en Supabase Auth (libera email/usuario para futuros ingresos)
+    DELETE FROM public.profiles WHERE id = p_user_id;
+
+    BEGIN
+        DELETE FROM auth.users WHERE id = p_user_id;
+    EXCEPTION
+        WHEN insufficient_privilege THEN
+            -- Si el entorno restringe DELETE en auth.users, bloquear indefinidamente el acceso
+            UPDATE auth.users
+            SET banned_until = 'infinity'::timestamptz
+            WHERE id = p_user_id;
+    END;
+
+    RETURN jsonb_build_object(
+        'deleted', true,
+        'id', p_user_id,
+        'username', v_target.username,
+        'fullName', v_target.full_name
+    );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.rpc_delete_employee(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rpc_delete_employee(UUID) TO authenticated, service_role;
+
 NOTIFY pgrst, 'reload schema';
