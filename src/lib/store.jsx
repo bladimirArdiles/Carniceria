@@ -1,11 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { STORAGE_KEYS, useIndexedCollection } from "./storage.js";
-import { idbClear } from "./idb.js";
+import { idbClear, purgeAdminOnlyCache } from "./idb.js";
 import { SEED_PRODUCTS, getProductCategory, round3, uid } from "./format.js";
 import { isSupabaseConfigured } from "./supabase.js";
 import { supabaseService } from "./supabaseService.js";
+import { authService } from "./authService.js";
 import {
   AppError,
+  AuthError,
   ValidationError,
   DatabaseError,
   parseDatabaseError,
@@ -33,7 +35,18 @@ export const DEFAULT_BUSINESS_SETTINGS = {
   scalePrefix: "20",   // "20" | "21" | "22"
 };
 
-export function StoreProvider({ children }) {
+export function StoreProvider({ currentUser = null, children }) {
+  const isAdmin = authService.hasPermission(currentUser, "admin");
+  const requireRole = useCallback(
+    (allowedRoles, actionLabel) => {
+      if (!authService.hasPermission(currentUser, allowedRoles)) {
+        const msg = `Acceso denegado: no tenés permisos para ${actionLabel}.`;
+        throw new AuthError(msg);
+      }
+    },
+    [currentUser]
+  );
+
   const [products, setProducts] = useIndexedCollection("products", []);
   const [customers, setCustomers] = useIndexedCollection("customers", []);
   const [sales, setSales] = useIndexedCollection("sales", []);
@@ -190,6 +203,16 @@ export function StoreProvider({ children }) {
     };
   }, [flushOutbox, notify]);
 
+  // Aislamiento de datos exclusivos de Administrador en terminales compartidas
+  useEffect(() => {
+    if (!isAdmin) {
+      setSuppliers([]);
+      setSupplierPurchases([]);
+      setSupplierPayments([]);
+      purgeAdminOnlyCache();
+    }
+  }, [isAdmin, setSuppliers, setSupplierPurchases, setSupplierPayments]);
+
   // Sincronización inicial y carga desde Supabase (PostgreSQL)
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -217,9 +240,9 @@ export function StoreProvider({ children }) {
           supabaseService.getPayments(),
           supabaseService.getMovements(),
           supabaseService.getCashMovements(),
-          supabaseService.getSuppliers(),
-          supabaseService.getSupplierPurchases(),
-          supabaseService.getSupplierPayments(),
+          isAdmin ? supabaseService.getSuppliers() : Promise.resolve([]),
+          isAdmin ? supabaseService.getSupplierPurchases() : Promise.resolve([]),
+          isAdmin ? supabaseService.getSupplierPayments() : Promise.resolve([]),
           supabaseService.getBusinessSettings(),
         ]);
 
@@ -230,9 +253,9 @@ export function StoreProvider({ children }) {
           setPayments(pymts || []);
           setMovements(movs || []);
           setCashMovements(cashMovs || []);
-          setSuppliers(supps || []);
-          setSupplierPurchases(suppPurchs || []);
-          setSupplierPayments(suppPymts || []);
+          setSuppliers(isAdmin ? supps || [] : []);
+          setSupplierPurchases(isAdmin ? suppPurchs || [] : []);
+          setSupplierPayments(isAdmin ? suppPymts || [] : []);
           if (bizSettings) setBusinessSettings((prev) => ({ ...DEFAULT_BUSINESS_SETTINGS, ...prev, ...bizSettings }));
           setSyncStatus("synced");
         }
@@ -249,7 +272,7 @@ export function StoreProvider({ children }) {
     return () => {
       isMounted = false;
     };
-  }, [notify, setProducts, setCustomers, setSales, setPayments, setMovements]);
+  }, [isAdmin, notify, setProducts, setCustomers, setSales, setPayments, setMovements]);
 
   // Asegurar que productos existentes reciban categoría si no la tenían
   useEffect(() => {
@@ -294,6 +317,9 @@ export function StoreProvider({ children }) {
   const actions = {
     async completeSale({ items, customerId, method, tendered, change, overrideCreditLimit = false }) {
       try {
+        requireRole(["admin", "cajero", "stock"], "registrar ventas");
+        const effectiveOverride = isAdmin ? Boolean(overrideCreditLimit) : false;
+
         // Validación de Dominio y Negocio
         const { validTotal, validTendered } = validateSaleData({
           items,
@@ -305,12 +331,12 @@ export function StoreProvider({ children }) {
         // Verificación estricta de cupo de fiado y riesgo crediticio
         if (method === "Fiado" && customerId) {
           const cust = customers.find((c) => c.id === customerId);
-          if (cust && cust.allowCredit === false && !overrideCreditLimit) {
+          if (cust && cust.allowCredit === false && !effectiveOverride) {
             throw new ValidationError("Este cliente tiene las ventas a fiado inhabilitadas. Requiere autorización de supervisor.");
           }
           const creditLimit = Number(cust?.creditLimit || 0);
           const currentDebt = Number(cust?.balance || 0);
-          if (creditLimit > 0 && (currentDebt + validTotal) > creditLimit && !overrideCreditLimit) {
+          if (creditLimit > 0 && (currentDebt + validTotal) > creditLimit && !effectiveOverride) {
             throw new ValidationError(
               `Límite de fiado superado ($${creditLimit.toLocaleString("es-AR")}). Deuda: $${currentDebt.toLocaleString("es-AR")}, Venta: $${validTotal.toLocaleString("es-AR")}. Requiere clave de supervisor.`
             );
@@ -359,7 +385,7 @@ export function StoreProvider({ children }) {
               tendered: localSale.tendered,
               change: localSale.change,
               clientMutationId: tempId,
-              overrideCreditLimit,
+              overrideCreditLimit: effectiveOverride,
             });
             if (dbSale) {
               setSales((prev) =>
@@ -379,7 +405,7 @@ export function StoreProvider({ children }) {
               {
                 id: uid(),
                 action: "createSale",
-                payload: { ...localSale, id: tempId, clientMutationId: tempId, overrideCreditLimit },
+                payload: { ...localSale, id: tempId, clientMutationId: tempId, overrideCreditLimit: effectiveOverride },
                 createdAt: new Date().toISOString(),
               },
             ]);
@@ -391,7 +417,7 @@ export function StoreProvider({ children }) {
             {
               id: uid(),
               action: "createSale",
-              payload: { ...localSale, id: tempId, clientMutationId: tempId, overrideCreditLimit },
+              payload: { ...localSale, id: tempId, clientMutationId: tempId, overrideCreditLimit: effectiveOverride },
               createdAt: new Date().toISOString(),
             },
           ]);
@@ -408,6 +434,7 @@ export function StoreProvider({ children }) {
 
     async voidSale(id) {
       try {
+        requireRole("admin", "anular ventas");
         if (!id) throw new ValidationError("Identificador de venta no válido.");
         const sale = sales.find((s) => s.id === id);
         if (!sale) throw new ValidationError("No se encontró la venta a anular.");
@@ -471,6 +498,7 @@ export function StoreProvider({ children }) {
 
     async addMovement({ productId, type, qty, note, cost }) {
       try {
+        requireRole(["admin", "stock"], "registrar movimientos de stock");
         const product = products.find((p) => p.id === productId);
         if (!product) throw new ValidationError("El corte o producto seleccionado no existe.");
 
@@ -546,6 +574,7 @@ export function StoreProvider({ children }) {
 
     async saveProduct(prod) {
       try {
+        requireRole(["admin", "stock"], "modificar productos");
         const { cleanName, cleanPrice, cleanMinStock, cleanUnit, cleanPlu, cleanBarcode } = validateProductData({
           name: prod.name,
           price: prod.price,
@@ -677,6 +706,7 @@ export function StoreProvider({ children }) {
 
     async saveCustomer(c) {
       try {
+        requireRole(["admin", "cajero"], "gestionar clientes");
         const { cleanName, cleanDni, cleanPhone, cleanAddress } = validateCustomerData({
           name: c.name,
           dni: c.dni,
@@ -742,6 +772,7 @@ export function StoreProvider({ children }) {
 
     async addPayment({ customerId, amount, method }) {
       try {
+        requireRole(["admin", "cajero"], "registrar pagos de fiados");
         const currentBal = balances[customerId] || 0;
         const { validAmount } = validatePaymentData({
           customerId,
@@ -817,6 +848,7 @@ export function StoreProvider({ children }) {
     },
 
     async saveCashClosing(closingData) {
+      requireRole(["admin", "cajero"], "realizar cierres de caja");
       const localId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uid();
       const localClosing = {
         id: localId,
@@ -873,18 +905,18 @@ export function StoreProvider({ children }) {
           supabaseService.getSales(),
           supabaseService.getPayments(),
           supabaseService.getMovements(),
-          supabaseService.getSuppliers(),
-          supabaseService.getSupplierPurchases(),
-          supabaseService.getSupplierPayments(),
+          isAdmin ? supabaseService.getSuppliers() : Promise.resolve([]),
+          isAdmin ? supabaseService.getSupplierPurchases() : Promise.resolve([]),
+          isAdmin ? supabaseService.getSupplierPayments() : Promise.resolve([]),
         ]);
         if (prods?.length) setProducts(prods);
         if (custs?.length) setCustomers(custs);
         if (sls?.length) setSales(sls);
         if (pymts?.length) setPayments(pymts);
         if (movs?.length) setMovements(movs);
-        if (supps?.length) setSuppliers(supps);
-        if (suppPurchs?.length) setSupplierPurchases(suppPurchs);
-        if (suppPymts?.length) setSupplierPayments(suppPymts);
+        if (isAdmin && supps?.length) setSuppliers(supps);
+        if (isAdmin && suppPurchs?.length) setSupplierPurchases(suppPurchs);
+        if (isAdmin && suppPymts?.length) setSupplierPayments(suppPymts);
         setSyncStatus("synced");
         notify("Base de datos sincronizada con éxito");
         return { success: true };
@@ -896,6 +928,7 @@ export function StoreProvider({ children }) {
     },
 
     async syncAllLocalToSupabase() {
+      requireRole("admin", "sincronizar el catálogo completo");
       if (!isSupabaseConfigured) {
         notify("Configurá tu VITE_SUPABASE_ANON_KEY en el archivo .env primero");
         return { success: false };
@@ -975,11 +1008,13 @@ export function StoreProvider({ children }) {
     },
 
     clearOutbox() {
+      requireRole("admin", "vaciar la cola de sincronización");
       setOutbox([]);
       notify("Cola de sincronización vaciada.");
     },
 
     async resetLocalDatabase() {
+      requireRole("admin", "reiniciar la base de datos local");
       try {
         setProducts([]);
         setCustomers([]);
@@ -1001,6 +1036,7 @@ export function StoreProvider({ children }) {
 
     async addCashMovement({ type, category, amount, note }) {
       try {
+        requireRole(["admin", "cajero"], "registrar movimientos de caja");
         const cleanAmount = parsePositiveNumber(amount, "El importe del movimiento de caja");
         const cleanType = type === "ingreso" ? "ingreso" : "egreso";
         const localId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uid();
@@ -1064,6 +1100,7 @@ export function StoreProvider({ children }) {
     },
 
     async saveBusinessSettings(nextSettings) {
+      requireRole("admin", "modificar la configuración del comercio");
       const merged = {
         ...DEFAULT_BUSINESS_SETTINGS,
         ...businessSettings,
@@ -1108,9 +1145,56 @@ export function StoreProvider({ children }) {
     },
 
     importAll(json) {
-      const d = JSON.parse(json);
-      if (!Array.isArray(d.products) || !Array.isArray(d.sales)) throw new Error("Archivo de respaldo no válido");
-      if (d.businessSettings) setBusinessSettings({ ...DEFAULT_BUSINESS_SETTINGS, ...d.businessSettings });
+      requireRole("admin", "restaurar respaldos");
+      if (typeof json !== "string" || json.length === 0 || json.length > 10 * 1024 * 1024) {
+        throw new ValidationError("El archivo de respaldo no es válido o supera el tamaño máximo (10 MB).");
+      }
+
+      const d = JSON.parse(json, (key, value) => {
+        if (key === "__proto__" || key === "constructor" || key === "prototype") {
+          return undefined;
+        }
+        return value;
+      });
+
+      if (!d || typeof d !== "object" || Array.isArray(d)) {
+        throw new ValidationError("Archivo de respaldo no válido.");
+      }
+      if (!Array.isArray(d.products) || !Array.isArray(d.sales)) {
+        throw new ValidationError("Archivo de respaldo no válido: faltan colecciones obligatorias.");
+      }
+
+      const optionalArrays = [
+        "customers",
+        "payments",
+        "movements",
+        "cashMovements",
+        "suppliers",
+        "supplierPurchases",
+        "supplierPayments",
+        "cashClosings",
+      ];
+      for (const field of optionalArrays) {
+        if (d[field] !== undefined && !Array.isArray(d[field])) {
+          throw new ValidationError(`Archivo de respaldo corrupto en la colección "${field}".`);
+        }
+      }
+
+      if (d.businessSettings && typeof d.businessSettings === "object" && !Array.isArray(d.businessSettings)) {
+        const bs = d.businessSettings;
+        setBusinessSettings({
+          ...DEFAULT_BUSINESS_SETTINGS,
+          businessName: String(bs.businessName || DEFAULT_BUSINESS_SETTINGS.businessName).trim().slice(0, 120),
+          address: String(bs.address || "").trim().slice(0, 200),
+          phone: String(bs.phone || "").trim().slice(0, 40),
+          cuit: String(bs.cuit || "").trim().slice(0, 20),
+          paymentAlias: String(bs.paymentAlias || "").trim().slice(0, 100),
+          receiptFooter: String(bs.receiptFooter || DEFAULT_BUSINESS_SETTINGS.receiptFooter).trim().slice(0, 300),
+          scaleMode: bs.scaleMode === "price" ? "price" : "weight",
+          scalePrefix: ["20", "21", "22"].includes(bs.scalePrefix) ? bs.scalePrefix : "20",
+        });
+      }
+
       setProducts(d.products);
       setCustomers(d.customers || []);
       setSales(d.sales);
@@ -1124,6 +1208,7 @@ export function StoreProvider({ children }) {
     },
 
     async saveSupplier(supp) {
+      requireRole("admin", "gestionar proveedores");
       if (!supp.name || !supp.name.trim()) {
         throw new ValidationError("El nombre del proveedor es obligatorio.");
       }
@@ -1186,6 +1271,7 @@ export function StoreProvider({ children }) {
     },
 
     async addSupplierPurchase({ supplierId, invoiceNumber, total, paidAmount, method, notes }) {
+      requireRole("admin", "registrar compras a proveedores");
       const numTotal = Number(total);
       if (isNaN(numTotal) || numTotal <= 0) {
         throw new ValidationError("El importe total de la compra debe ser mayor a 0.");
@@ -1291,6 +1377,7 @@ export function StoreProvider({ children }) {
     },
 
     async addSupplierPayment({ supplierId, purchaseId, amount, method, notes }) {
+      requireRole("admin", "registrar pagos a proveedores");
       const numAmt = Number(amount);
       if (isNaN(numAmt) || numAmt <= 0) {
         throw new ValidationError("El importe del pago debe ser mayor a 0.");

@@ -20,6 +20,7 @@ import { StoreProvider, useStore, useToast } from "./lib/store.jsx";
 import { useStored } from "./lib/storage.js";
 import { fmtLongDate } from "./lib/format.js";
 import { authService } from "./lib/authService.js";
+import { purgeSessionCache } from "./lib/idb.js";
 import Counter from "./pages/Counter.jsx";
 import Login from "./pages/Login.jsx";
 import ErrorBoundary from "./components/ui/ErrorBoundary.jsx";
@@ -51,10 +52,11 @@ function Toast() {
 }
 
 function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
-  const userRole = currentUser?.rawRole || (currentUser?.role === "Administrador" ? "admin" : currentUser?.role === "Encargado de Stock" ? "stock" : "cajero");
+  const isAdmin = authService.hasPermission(currentUser, "admin");
+  const userRole = currentUser?.rawRole || null;
   const availableTabs = useMemo(() => {
-    return ALL_TABS.filter((t) => t.roles.includes(userRole));
-  }, [userRole]);
+    return ALL_TABS.filter((t) => authService.hasPermission(currentUser, t.roles));
+  }, [currentUser]);
 
   const [tab, setTab] = useState(availableTabs[0]?.id || "counter");
   const [full, setFull] = useState(false);
@@ -211,7 +213,7 @@ function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
               </span>
             </div>
 
-            {userRole === "admin" && (
+            {isAdmin && (
               <button
                 type="button"
                 className="btn-icon"
@@ -298,16 +300,16 @@ function Shell({ currentUser, onLogout, onToggleTheme, isDark }) {
         <SyncQueueModal
           outbox={outbox}
           isOnline={isOnline}
-          isAdmin={userRole === "admin"}
+          isAdmin={isAdmin}
           onSync={flushOutbox}
-          onSyncAll={userRole === "admin" ? syncAllLocalToSupabase : undefined}
-          onClearQueue={userRole === "admin" ? clearOutbox : undefined}
-          onResetLocal={userRole === "admin" ? resetLocalDatabase : undefined}
+          onSyncAll={isAdmin ? syncAllLocalToSupabase : undefined}
+          onClearQueue={isAdmin ? clearOutbox : undefined}
+          onResetLocal={isAdmin ? resetLocalDatabase : undefined}
           onClose={() => setQueueModalOpen(false)}
         />
       )}
 
-      {settingsModalOpen && userRole === "admin" && (
+      {settingsModalOpen && isAdmin && (
         <SettingsModal
           currentUser={currentUser}
           onClose={() => setSettingsModalOpen(false)}
@@ -343,8 +345,29 @@ function MainApp() {
       setIsAuthChecking(false);
     });
 
+    // Revalidar estado activo y rol al recuperar foco la pestaña (detecta bajas/cambios remotos)
+    const handleVisibilityChange = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const freshSession = await authService.getCurrentSession({ forceRefresh: true });
+        setCurrentUser((prev) => {
+          if (!prev && !freshSession) return null;
+          if (!freshSession) return null;
+          if (prev && prev.id === freshSession.id && prev.rawRole === freshSession.rawRole) {
+            return prev;
+          }
+          return freshSession;
+        });
+      } catch {
+        // Si está offline, no expulsar por error de red transitorio
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     return () => {
       if (typeof unsubscribe === "function") unsubscribe();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, []);
 
@@ -357,6 +380,7 @@ function MainApp() {
   const toggleTheme = () => setTheme(isDark() ? "light" : "dark");
 
   const handleLogout = async () => {
+    await purgeSessionCache({ preserveOutbox: true });
     await authService.signOut();
     setCurrentUser(null);
   };
@@ -383,7 +407,7 @@ function MainApp() {
   }
 
   return (
-    <StoreProvider key={currentUser.id}>
+    <StoreProvider key={currentUser.id} currentUser={currentUser}>
       <Shell
         currentUser={currentUser}
         onLogout={handleLogout}

@@ -171,6 +171,7 @@ export default function SettingsModal({ currentUser, onClose }) {
                   value={form.businessName}
                   onChange={(e) => setForm({ ...form, businessName: e.target.value })}
                   placeholder="Ej: Carnicería Don Pepe"
+                  maxLength={120}
                   required
                 />
               </div>
@@ -185,6 +186,7 @@ export default function SettingsModal({ currentUser, onClose }) {
                   value={form.address}
                   onChange={(e) => setForm({ ...form, address: e.target.value })}
                   placeholder="Ej: Av. Mate de Luna 1450"
+                  maxLength={200}
                 />
               </div>
 
@@ -198,6 +200,7 @@ export default function SettingsModal({ currentUser, onClose }) {
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
                   placeholder="Ej: 381 555-1234"
+                  maxLength={40}
                 />
               </div>
 
@@ -211,6 +214,7 @@ export default function SettingsModal({ currentUser, onClose }) {
                   value={form.cuit}
                   onChange={(e) => setForm({ ...form, cuit: e.target.value })}
                   placeholder="Ej: 20-35123456-7"
+                  maxLength={20}
                 />
               </div>
 
@@ -224,6 +228,7 @@ export default function SettingsModal({ currentUser, onClose }) {
                   value={form.paymentAlias}
                   onChange={(e) => setForm({ ...form, paymentAlias: e.target.value })}
                   placeholder="Ej: carniceria.donpepe.mp"
+                  maxLength={100}
                 />
               </div>
 
@@ -237,6 +242,7 @@ export default function SettingsModal({ currentUser, onClose }) {
                   value={form.receiptFooter}
                   onChange={(e) => setForm({ ...form, receiptFooter: e.target.value })}
                   placeholder="Comprobante interno no válido como factura. ¡Gracias por su compra!"
+                  maxLength={300}
                 />
               </div>
             </div>
@@ -333,6 +339,9 @@ export default function SettingsModal({ currentUser, onClose }) {
                     value={newUser.username}
                     onChange={(e) => setNewUser({ ...newUser, username: e.target.value })}
                     placeholder="Ej: lucas"
+                    minLength={3}
+                    maxLength={40}
+                    autoComplete="username"
                     required
                   />
                 </div>
@@ -346,12 +355,13 @@ export default function SettingsModal({ currentUser, onClose }) {
                     value={newUser.fullName}
                     onChange={(e) => setNewUser({ ...newUser, fullName: e.target.value })}
                     placeholder="Ej: Lucas Gómez"
+                    maxLength={120}
                     required
                   />
                 </div>
                 <div>
                   <label className="label text-xs" htmlFor="emp-password">
-                    Contraseña (mín. 6 caracteres)
+                    Contraseña (mín. 8 caracteres)
                   </label>
                   <input
                     id="emp-password"
@@ -359,8 +369,9 @@ export default function SettingsModal({ currentUser, onClose }) {
                     className="field h-11 text-sm"
                     value={newUser.password}
                     onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-                    placeholder="••••••"
-                    minLength={6}
+                    placeholder="••••••••"
+                    minLength={8}
+                    autoComplete="new-password"
                     required
                   />
                 </div>

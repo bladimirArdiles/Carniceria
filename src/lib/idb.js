@@ -33,6 +33,8 @@ export function purgeSensitiveLocalStorage() {
     "ca:suppliers",
     "ca:supplier_purchases",
     "ca:supplier_payments",
+    "ca:cash_closings",
+    "ca:business_settings",
   ];
   try {
     for (const k of SENSITIVE_KEYS) {
@@ -165,6 +167,36 @@ export async function idbDelete(key) {
       }
     });
   } catch {}
+}
+
+/**
+ * Elimina colecciones exclusivas de Administrador del caché local
+ */
+export async function purgeAdminOnlyCache() {
+  const adminKeys = ["suppliers", "supplier_purchases", "supplier_payments"];
+  await Promise.all(adminKeys.map((k) => idbDelete(k)));
+}
+
+/**
+ * Purga el caché de negocio en IndexedDB al cerrar sesión en terminales compartidas.
+ * Opcionalmente preserva sync_outbox para no perder ventas offline pendientes de sincronizar.
+ */
+export async function purgeSessionCache({ preserveOutbox = true } = {}) {
+  const keys = [
+    "products",
+    "customers",
+    "sales",
+    "payments",
+    "movements",
+    "cash_movements",
+    "suppliers",
+    "supplier_purchases",
+    "supplier_payments",
+    "cash_closings",
+    "business_settings",
+  ];
+  if (!preserveOutbox) keys.push("sync_outbox");
+  await Promise.all(keys.map((k) => idbDelete(k)));
 }
 
 /**

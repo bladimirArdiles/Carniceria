@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="theme-color" content="#09090b" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -11,26 +12,7 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/icon.svg" />
     <title>Carnicería - Mostrador</title>
-    <script>
-      try {
-        var t = localStorage.getItem("ca:theme");
-        t = t ? JSON.parse(t) : null;
-        var dark = t ? t === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
-        document.documentElement.classList.toggle("dark", dark);
-      } catch (e) {}
-    </script>
-    <script>
-      // Registro de Service Worker para resiliencia offline PWA
-      if ("serviceWorker" in navigator && window.location.protocol.startsWith("http")) {
-        window.addEventListener("load", function () {
-          navigator.serviceWorker.register("/sw.js").then(function (reg) {
-            console.log("[PWA] Service Worker registrado exitosamente:", reg.scope);
-          }).catch(function (err) {
-            console.warn("[PWA] Error al registrar Service Worker:", err);
-          });
-        });
-      }
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

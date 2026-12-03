@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { ArrowUpRight, Barcode, Keyboard, MagnifyingGlass, Receipt, X } from "@phosphor-icons/react";
 import { useStore } from "../lib/store.jsx";
+import { authService } from "../lib/authService.js";
 import { DEFAULT_CATEGORIES, lineTotal, money, num } from "../lib/format.js";
 import Badge, { stockLabel, stockTone } from "../components/ui/Badge.jsx";
 import Modal from "../components/ui/Modal.jsx";
@@ -25,7 +26,7 @@ export const getProductCategory = (p) => {
 
 export default function Counter({ currentUser } = {}) {
   const { products, customers, balances, sales, businessSettings, completeSale, addCashMovement, notify } = useStore();
-  const isAdmin = currentUser?.rawRole === "admin" || currentUser?.role === "Administrador";
+  const isAdmin = authService.hasPermission(currentUser, "admin");
   const [lines, setLines] = useState([]);
   const [query, setQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("⭐ Frecuentes");

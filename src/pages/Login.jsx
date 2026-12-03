@@ -2,15 +2,56 @@ import { useEffect, useState } from "react";
 import { CheckCircle, CircleNotch, Eye, EyeSlash, Knife, LockKey, Moon, ShieldWarning, SignIn, Sun, User, WarningCircle } from "@phosphor-icons/react";
 import { authService } from "../lib/authService.js";
 
+const LOCKOUT_STORAGE_KEY = "ca:login_lockout";
+const MAX_ATTEMPTS = 5;
+
+function readLockoutState() {
+  if (typeof window === "undefined") return { attempts: 0, lockoutLevel: 0, lockedUntil: 0 };
+  try {
+    const raw = window.sessionStorage.getItem(LOCKOUT_STORAGE_KEY);
+    if (!raw) return { attempts: 0, lockoutLevel: 0, lockedUntil: 0 };
+    const parsed = JSON.parse(raw);
+    return {
+      attempts: Number(parsed.attempts) || 0,
+      lockoutLevel: Number(parsed.lockoutLevel) || 0,
+      lockedUntil: Number(parsed.lockedUntil) || 0,
+    };
+  } catch {
+    return { attempts: 0, lockoutLevel: 0, lockedUntil: 0 };
+  }
+}
+
+function writeLockoutState(state) {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(LOCKOUT_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignorar errores de cuota
+  }
+}
+
+function clearLockoutState() {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(LOCKOUT_STORAGE_KEY);
+  } catch {
+    // Ignorar errores de acceso
+  }
+}
+
 export default function Login({ onLogin, theme, onToggleTheme }) {
+  const initialLock = readLockoutState();
+  const initialRemaining = Math.max(0, Math.ceil((initialLock.lockedUntil - Date.now()) / 1000));
+
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [status, setStatus] = useState("idle"); // "idle" | "loading" | "success" | "error"
   const [errorMessage, setErrorMessage] = useState("");
   const [shake, setShake] = useState(false);
-  const [failedAttempts, setFailedAttempts] = useState(0);
-  const [lockoutTimer, setLockoutTimer] = useState(0);
+  const [failedAttempts, setFailedAttempts] = useState(initialLock.attempts);
+  const [lockoutLevel, setLockoutLevel] = useState(initialLock.lockoutLevel);
+  const [lockoutTimer, setLockoutTimer] = useState(initialRemaining);
 
   // Contador de bloqueo regresivo contra ataques de fuerza bruta
   useEffect(() => {
@@ -59,19 +100,28 @@ export default function Login({ onLogin, theme, onToggleTheme }) {
       const session = await authService.signIn({ identifier: u, password: p });
       setStatus("success");
       setFailedAttempts(0);
+      setLockoutLevel(0);
       setLockoutTimer(0);
+      clearLockoutState();
       setTimeout(() => {
         onLogin(session);
       }, 450);
     } catch (err) {
       setStatus("error");
       const nextFailures = failedAttempts + 1;
-      setFailedAttempts(nextFailures);
 
-      if (nextFailures >= 5) {
-        setLockoutTimer(30);
-        setErrorMessage("Demasiados intentos fallidos. Terminal bloqueada por 30 segundos.");
+      if (nextFailures >= MAX_ATTEMPTS) {
+        const nextLevel = lockoutLevel + 1;
+        const durationSec = Math.min(300, 30 * Math.pow(2, nextLevel - 1));
+        const lockedUntil = Date.now() + durationSec * 1000;
+        setFailedAttempts(0);
+        setLockoutLevel(nextLevel);
+        setLockoutTimer(durationSec);
+        writeLockoutState({ attempts: 0, lockoutLevel: nextLevel, lockedUntil });
+        setErrorMessage(`Demasiados intentos fallidos. Terminal bloqueada por ${durationSec} segundos.`);
       } else {
+        setFailedAttempts(nextFailures);
+        writeLockoutState({ attempts: nextFailures, lockoutLevel, lockedUntil: 0 });
         setErrorMessage(err.message || "Usuario o contraseña inválidos.");
       }
       triggerShake();

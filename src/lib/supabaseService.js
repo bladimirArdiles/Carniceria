@@ -1163,17 +1163,23 @@ export const supabaseService = {
 
   async saveBusinessSettings(settings) {
     if (!isSupabaseConfigured) return null;
+    const businessName = (settings.businessName || "").trim();
+    if (!businessName || businessName.length > 120) {
+      throw new Error("El nombre del comercio es obligatorio y no puede superar los 120 caracteres.");
+    }
     const payload = {
       id: 1,
-      business_name: (settings.businessName || "Mi Carnicería").trim(),
-      address: (settings.address || "").trim(),
-      phone: (settings.phone || "").trim(),
-      cuit: (settings.cuit || "").trim(),
-      payment_alias: (settings.paymentAlias || "").trim(),
+      business_name: businessName,
+      address: (settings.address || "").trim().slice(0, 200),
+      phone: (settings.phone || "").trim().slice(0, 40),
+      cuit: (settings.cuit || "").trim().slice(0, 20),
+      payment_alias: (settings.paymentAlias || "").trim().slice(0, 100),
       receipt_footer: (
         settings.receiptFooter ||
         "Comprobante interno no válido como factura. ¡Gracias por su compra!"
-      ).trim(),
+      )
+        .trim()
+        .slice(0, 300),
       scale_mode: settings.scaleMode === "price" ? "price" : "weight",
       scale_prefix: ["20", "21", "22"].includes(settings.scalePrefix) ? settings.scalePrefix : "20",
       updated_at: new Date().toISOString(),

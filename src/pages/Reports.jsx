@@ -18,6 +18,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { useStore } from "../lib/store.jsx";
+import { sanitizeCsvCell } from "../lib/validation.js";
 import { buildSeries, summarize } from "../lib/stats.js";
 import { ALL_PAYMENT_METHODS, dayKey, fmtDateTime, fmtDay, fmtMonth, money, num, qtyText } from "../lib/format.js";
 import LineChart from "../components/ui/LineChart.jsx";
@@ -287,6 +288,14 @@ export default function Reports() {
     const file = e.target.files[0];
     e.target.value = "";
     if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".json") && file.type !== "application/json") {
+      notify("Solo se permiten archivos de respaldo en formato .json");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      notify("El archivo de respaldo supera el límite máximo permitido (10 MB).");
+      return;
+    }
     const r = new FileReader();
     r.onload = () => {
       try { importAll(String(r.result)); notify("Respaldo restaurado"); } catch (err) { notify(err.message || "No se pudo leer el archivo"); }
@@ -330,26 +339,26 @@ export default function Reports() {
       const ticketRef = s.ticketNumber ? `#${s.ticketNumber}` : (s.id ? s.id.slice(0, 8) : "-");
 
       return [
-        `"${fmtDateTime(s.date)}"`,
-        `"${ticketRef}"`,
-        `"${client ? client.name.replace(/"/g, '""') : "Mostrador"}"`,
-        `"${client?.dni || ""}"`,
-        `"${s.method}"`,
-        `"${itemsSummary.replace(/"/g, '""')}"`,
-        `"${num(Math.round(totalKilos * 1000) / 1000)}"`,
+        sanitizeCsvCell(fmtDateTime(s.date)),
+        sanitizeCsvCell(ticketRef),
+        sanitizeCsvCell(client ? client.name : "Mostrador"),
+        sanitizeCsvCell(client?.dni || ""),
+        sanitizeCsvCell(s.method),
+        sanitizeCsvCell(itemsSummary),
+        sanitizeCsvCell(num(Math.round(totalKilos * 1000) / 1000)),
         Math.round(s.total),
       ];
     });
 
     // Fila final de totales exactos
     rows.push([
-      `"TOTALES (${periodLabel})"`,
-      `"${filteredSales.length} ventas"`,
-      `""`,
-      `""`,
-      `""`,
-      `""`,
-      `"${num(Math.round(grandTotalKilos * 1000) / 1000)}"`,
+      sanitizeCsvCell(`TOTALES (${periodLabel})`),
+      sanitizeCsvCell(`${filteredSales.length} ventas`),
+      '""',
+      '""',
+      '""',
+      '""',
+      sanitizeCsvCell(num(Math.round(grandTotalKilos * 1000) / 1000)),
       Math.round(grandTotalRevenue),
     ]);
 
@@ -403,14 +412,14 @@ export default function Reports() {
         detailStr = String(log.details || "");
       }
       return [
-        fmtDateTime(log.created_at),
-        log.action,
-        log.entity_name || "",
-        detailStr.replace(/"/g, '""'),
+        sanitizeCsvCell(fmtDateTime(log.created_at)),
+        sanitizeCsvCell(log.action),
+        sanitizeCsvCell(log.entity_name || ""),
+        sanitizeCsvCell(detailStr),
       ];
     });
 
-    const csvContent = "\uFEFF" + [header.join(";"), ...rows.map((r) => r.map((c) => `"${c}"`).join(";"))].join("\r\n");
+    const csvContent = "\uFEFF" + [header.map(sanitizeCsvCell).join(";"), ...rows.map((r) => r.join(";"))].join("\r\n");
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");

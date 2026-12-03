@@ -1,6 +1,16 @@
 import { createEphemeralSupabaseClient, isSupabaseConfigured, supabase } from "./supabase.js";
 import { AuthError, parseDatabaseError } from "./validation.js";
 
+const VALID_ROLES = new Set(["admin", "cajero", "stock"]);
+const USERNAME_REGEX = /^[a-z0-9._-]{3,40}$/;
+const MIN_PASSWORD_LENGTH = 8;
+
+function formatRoleLabel(rawRole) {
+  if (rawRole === "admin") return "Administrador";
+  if (rawRole === "stock") return "Encargado de Stock";
+  return "Cajero";
+}
+
 // Memoria volátil de sesión para evitar almacenar credenciales y tokens en localStorage
 let activeSessionMemory = null;
 
@@ -12,30 +22,36 @@ let activeSessionMemory = null;
 export const authService = {
   /**
    * Obtiene la sesión actual directamente desde Supabase Auth (servidor/JWT)
+   * @param {{ forceRefresh?: boolean }} [options]
    */
-  async getCurrentSession() {
-    if (activeSessionMemory) return activeSessionMemory;
+  async getCurrentSession({ forceRefresh = false } = {}) {
+    if (!forceRefresh && activeSessionMemory) return activeSessionMemory;
 
     if (isSupabaseConfigured && supabase) {
       try {
         const { data: { session }, error } = await supabase.auth.getSession();
         if (error) throw error;
         if (session?.user) {
-          // Obtener perfil con rol desde public.profiles en base de datos
-          const { data: profile } = await supabase
+          // Obtener perfil y estado activo exclusivamente desde public.profiles (nunca desde user_metadata)
+          const { data: profile, error: profileError } = await supabase
             .from("profiles")
-            .select("*")
+            .select("id, username, full_name, role, is_active")
             .eq("id", session.user.id)
             .single();
 
-          const role = profile?.role || session.user.user_metadata?.role || "cajero";
+          if (profileError || !profile || profile.is_active !== true || !VALID_ROLES.has(profile.role)) {
+            activeSessionMemory = null;
+            await supabase.auth.signOut();
+            return null;
+          }
+
           activeSessionMemory = {
             id: session.user.id,
             email: session.user.email,
-            username: profile?.username || session.user.user_metadata?.username || session.user.email.split("@")[0],
-            fullName: profile?.full_name || session.user.user_metadata?.full_name || "Operador",
-            role: role === "admin" ? "Administrador" : role === "stock" ? "Encargado de Stock" : "Cajero",
-            rawRole: role,
+            username: profile.username || session.user.email.split("@")[0],
+            fullName: profile.full_name || "Operador",
+            role: formatRoleLabel(profile.role),
+            rawRole: profile.role,
             loginAt: new Date().toISOString(),
           };
           return activeSessionMemory;
@@ -88,25 +104,30 @@ export const authService = {
       throw new AuthError("No se pudo iniciar sesión. Verificá tus credenciales.");
     }
 
-    // Consultar el perfil y rol en la tabla public.profiles
-    const { data: profile } = await supabase
+    // Consultar el perfil y estado activo exclusivamente desde public.profiles (fail-closed)
+    const { data: profile, error: profileError } = await supabase
       .from("profiles")
-      .select("*")
+      .select("id, username, full_name, role, is_active")
       .eq("id", data.user.id)
       .single();
 
-    if (profile && profile.is_active === false) {
+    if (profileError || !profile || profile.is_active !== true) {
       await supabase.auth.signOut();
-      throw new AuthError("Tu cuenta fue desactivada por el Administrador.");
+      throw new AuthError("Tu cuenta está desactivada o pendiente de activación por el Administrador.");
     }
 
-    const rawRole = profile?.role || data.user.user_metadata?.role || "cajero";
+    if (!VALID_ROLES.has(profile.role)) {
+      await supabase.auth.signOut();
+      throw new AuthError("Tu cuenta no tiene un rol válido asignado. Contactá al Administrador.");
+    }
+
+    const rawRole = profile.role;
     activeSessionMemory = {
       id: data.user.id,
       email: data.user.email,
-      username: profile?.username || data.user.user_metadata?.username || idClean,
-      fullName: profile?.full_name || data.user.user_metadata?.full_name || "Operador",
-      role: rawRole === "admin" ? "Administrador" : rawRole === "stock" ? "Encargado de Stock" : "Cajero",
+      username: profile.username || idClean,
+      fullName: profile.full_name || "Operador",
+      role: formatRoleLabel(rawRole),
       rawRole,
       loginAt: new Date().toISOString(),
     };
@@ -115,7 +136,7 @@ export const authService = {
   },
 
   /**
-   * Cierre de Sesión Seguro en el servidor e invalidación de memoria local
+   * Cierre de Sesión Seguro en el servidor e invalidación de memoria y storage de tokens
    */
   async signOut() {
     activeSessionMemory = null;
@@ -124,6 +145,23 @@ export const authService = {
         await supabase.auth.signOut();
       } catch (err) {
         console.warn("Error al cerrar sesión en Supabase:", err);
+      }
+    }
+    if (typeof window !== "undefined") {
+      for (const store of [window.sessionStorage, window.localStorage]) {
+        try {
+          if (!store) continue;
+          const keysToRemove = [];
+          for (let i = 0; i < store.length; i++) {
+            const k = store.key(i);
+            if (k && (k.startsWith("sb-") || k.includes("supabase.auth"))) {
+              keysToRemove.push(k);
+            }
+          }
+          keysToRemove.forEach((k) => store.removeItem(k));
+        } catch {
+          // Ignorar errores de acceso a storage
+        }
       }
     }
   },
@@ -157,17 +195,26 @@ export const authService = {
     }
 
     const cleanUsername = (username || "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "");
-    if (!cleanUsername || cleanUsername.length < 3) {
-      throw new AuthError("El nombre de usuario debe tener al menos 3 caracteres alfanuméricos.");
+    if (!USERNAME_REGEX.test(cleanUsername)) {
+      throw new AuthError("El nombre de usuario debe tener entre 3 y 40 caracteres válidos (letras, números, ., _, -).");
     }
-    if (!password || password.trim().length < 6) {
-      throw new AuthError("La contraseña debe tener al menos 6 caracteres.");
+    const cleanFullName = (fullName || cleanUsername).trim();
+    if (!cleanFullName || cleanFullName.length > 120) {
+      throw new AuthError("El nombre completo es obligatorio y no puede superar los 120 caracteres.");
+    }
+    if (!password || password.trim().length < MIN_PASSWORD_LENGTH) {
+      throw new AuthError(`La contraseña debe tener al menos ${MIN_PASSWORD_LENGTH} caracteres.`);
+    }
+    if (!VALID_ROLES.has(role)) {
+      throw new AuthError("Rol inválido. Debe ser admin, cajero o stock.");
     }
 
     const finalEmail = email?.trim()
       ? email.trim().toLowerCase()
       : `${cleanUsername}@carniceria.com`;
 
+    // El trigger handle_new_user crea la cuenta inactiva con rol mínimo ('cajero');
+    // luego el Administrador activo asigna el rol y la activa mediante RPC auditada.
     const ephemeral = createEphemeralSupabaseClient();
     const { data, error } = await ephemeral.auth.signUp({
       email: finalEmail,
@@ -175,86 +222,75 @@ export const authService = {
       options: {
         data: {
           username: cleanUsername,
-          full_name: (fullName || cleanUsername).trim(),
-          role,
+          full_name: cleanFullName,
         },
       },
     });
 
     if (error) throw new AuthError(parseDatabaseError(error));
-
-    // Asegurar alta/actualización inmediata en public.profiles (usando la sesión del Admin)
-    if (data?.user?.id) {
-      await supabase
-        .from("profiles")
-        .upsert(
-          {
-            id: data.user.id,
-            username: cleanUsername,
-            full_name: (fullName || cleanUsername).trim(),
-            role,
-            is_active: true,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "id" }
-        );
+    if (!data?.user?.id) {
+      throw new AuthError("No se pudo crear la cuenta de autenticación del empleado.");
     }
 
-    return {
-      id: data?.user?.id,
-      email: finalEmail,
-      username: cleanUsername,
-      fullName: (fullName || cleanUsername).trim(),
+    const managed = await authService.updateEmployee({
+      userId: data.user.id,
       role,
       isActive: true,
+      fullName: cleanFullName,
+      username: cleanUsername,
+    });
+
+    return {
+      id: managed.id,
+      email: finalEmail,
+      username: managed.username,
+      fullName: managed.fullName,
+      role: managed.role,
+      isActive: managed.isActive,
     };
   },
 
   /**
-   * Actualizar rol o estado activo/inactivo de un empleado (Solo Admin)
+   * Actualizar rol, estado activo/inactivo o datos de un empleado exclusivamente vía RPC auditada (Solo Admin)
    */
-  async updateEmployee({ userId, role, isActive, fullName }) {
+  async updateEmployee({ userId, role, isActive, fullName, username }) {
     if (!isSupabaseConfigured || !supabase) {
       throw new AuthError("El backend Supabase no está configurado.");
     }
-    try {
-      const { data, error } = await supabase.rpc("rpc_manage_employee_profile", {
-        p_user_id: userId,
-        p_role: role ?? null,
-        p_is_active: typeof isActive === "boolean" ? isActive : null,
-        p_full_name: fullName ?? null,
-      });
-      if (!error && data) return data;
-      if (error && error.code !== "PGRST202" && !error.message?.includes("Could not find the function")) {
-        throw error;
-      }
-    } catch (rpcErr) {
-      if (rpcErr.code === "42501" || rpcErr.code === "20080" || rpcErr.code === "20081") {
-        throw new AuthError(rpcErr.message);
-      }
+    if (!userId) {
+      throw new AuthError("Identificador de empleado inválido.");
+    }
+    if (role != null && !VALID_ROLES.has(role)) {
+      throw new AuthError("Rol inválido. Debe ser admin, cajero o stock.");
+    }
+    if (fullName != null && fullName.trim().length > 120) {
+      throw new AuthError("El nombre completo no puede superar los 120 caracteres.");
+    }
+    if (username != null && !USERNAME_REGEX.test(username.trim().toLowerCase())) {
+      throw new AuthError("Nombre de usuario inválido (3-40 caracteres: a-z, 0-9, ., _, -).");
     }
 
-    // Fallback REST en public.profiles
-    const updates = { updated_at: new Date().toISOString() };
-    if (role) updates.role = role;
-    if (typeof isActive === "boolean") updates.is_active = isActive;
-    if (fullName) updates.full_name = fullName.trim();
+    const { data, error } = await supabase.rpc("rpc_manage_employee_profile", {
+      p_user_id: userId,
+      p_role: role ?? null,
+      p_is_active: typeof isActive === "boolean" ? isActive : null,
+      p_full_name: fullName != null ? fullName.trim() : null,
+      p_username: username != null ? username.trim().toLowerCase() : null,
+    });
 
-    const { data, error } = await supabase
-      .from("profiles")
-      .update(updates)
-      .eq("id", userId)
-      .select("id, username, full_name, role, is_active")
-      .single();
+    if (error) {
+      const knownCodes = new Set(["42501", "20080", "20081", "20082", "20083", "20084", "22001", "22023"]);
+      if (knownCodes.has(error.code)) {
+        throw new AuthError(error.message);
+      }
+      throw new AuthError(parseDatabaseError(error));
+    }
 
-    if (error) throw new AuthError(parseDatabaseError(error));
-    return {
-      id: data.id,
-      username: data.username,
-      fullName: data.full_name,
-      role: data.role,
-      isActive: data.is_active !== false,
-    };
+    if (!data) {
+      throw new AuthError("No se recibió confirmación al actualizar el perfil del empleado.");
+    }
+
+    return data;
   },
 
   /**
@@ -269,6 +305,7 @@ export const authService = {
           callback(null);
         } else if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
           if (session?.user) {
+            activeSessionMemory = null;
             const profile = await authService.getCurrentSession();
             callback(profile);
           }
@@ -281,13 +318,17 @@ export const authService = {
   },
 
   /**
-   * Validador de Autorización y Permisos por Rol
+   * Validador de Autorización y Permisos por Rol (fail-closed, basado estrictamente en rawRole)
+   * @param {object|null} user
+   * @param {string|string[]} requiredRoles
    */
-  hasPermission(user, requiredRole) {
-    if (!user) return false;
-    if (user.rawRole === "admin" || user.role === "Administrador") return true;
-    if (requiredRole === "stock" && (user.rawRole === "stock" || user.role === "Encargado de Stock")) return true;
-    if (requiredRole === "cajero" && (user.rawRole === "cajero" || user.role === "Cajero")) return true;
-    return false;
+  hasPermission(user, requiredRoles) {
+    const rawRole = user?.rawRole;
+    if (!rawRole || !VALID_ROLES.has(rawRole)) return false;
+    if (rawRole === "admin") return true;
+    if (Array.isArray(requiredRoles)) {
+      return requiredRoles.includes(rawRole);
+    }
+    return rawRole === requiredRoles;
   },
 };

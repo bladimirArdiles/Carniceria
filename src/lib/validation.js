@@ -34,28 +34,54 @@ export class DatabaseError extends AppError {
 
 /**
  * Traduce errores de PostgreSQL / Supabase a mensajes comprensibles para el usuario
+ * sin filtrar nombres internos de tablas, columnas ni detalles del servidor.
  */
 export function parseDatabaseError(error) {
   if (!error) return "Ocurrió un error inesperado.";
-  if (typeof error === "string") return error;
+  if (error instanceof AppError) return error.message;
+  if (typeof error === "string") return "Error al procesar la solicitud.";
 
-  // Códigos estándar PostgreSQL
-  switch (error.code) {
+  const code = String(error.code || "");
+
+  // Códigos de negocio controlados definidos por nuestras RPCs (20000-20099)
+  if (/^200\d{2}$/.test(code) && typeof error.message === "string" && error.message.length <= 240) {
+    return error.message;
+  }
+
+  // Códigos estándar PostgreSQL / PostgREST
+  switch (code) {
     case "23505": // unique_violation
       if (error.message?.includes("dni")) return "Ya existe un cliente registrado con ese número de DNI.";
+      if (error.message?.includes("username")) return "Ya existe un empleado con ese nombre de usuario.";
       if (error.message?.includes("name")) return "Ya existe un registro con ese nombre.";
       return "Ya existe un registro con esos datos únicos.";
     case "23503": // foreign_key_violation
       return "No se puede completar la operación porque el registro relacionado no existe o fue eliminado.";
     case "23514": // check_violation
-      return "Los valores ingresados no cumplen con las reglas del sistema (por ejemplo, importes negativos).";
+      return "Los valores ingresados no cumplen con las reglas del sistema.";
+    case "22001": // string_data_right_truncation
+      return "Uno de los textos ingresados supera la longitud máxima permitida.";
+    case "22023": // invalid_parameter_value
+      return "Uno de los parámetros enviados no es válido.";
     case "42501": // insufficient_privilege / RLS
       return "Permisos insuficientes o sesión expirada para realizar esta acción.";
     case "PGRST116":
       return "No se encontró el registro solicitado.";
     default:
-      return error.message || "Error al procesar la solicitud en la base de datos.";
+      return "No se pudo completar la operación en la base de datos. Intentá nuevamente.";
   }
+}
+
+/**
+ * Neutraliza fórmulas peligrosas en celdas CSV/Excel (CWE-1236) y escapa comillas.
+ */
+export function sanitizeCsvCell(value) {
+  if (value === null || value === undefined) return '""';
+  let str = String(value).replace(/[\r\n]+/g, " ");
+  if (/^[\s]*[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
 }
 
 /**
