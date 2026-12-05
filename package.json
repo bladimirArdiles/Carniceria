@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host",
     "build": "vite build",
-    "preview": "vite preview --host"
+    "preview": "vite preview --host",
+    "test": "node scripts/test_barcode_parser.mjs && node scripts/test_suppliers_financials.mjs && node scripts/test_core_domain.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",
