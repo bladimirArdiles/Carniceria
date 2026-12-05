@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bank, CircleNotch, CreditCard, HandCoins, MagnifyingGlass, Money, Receipt, Trash, User, Warning, X } from "@phosphor-icons/react";
+import { Bank, CircleNotch, ClockCounterClockwise, CreditCard, HandCoins, MagnifyingGlass, Money, Receipt, SplitHorizontal, Trash, User, Warning, X } from "@phosphor-icons/react";
 import Segmented from "../ui/Segmented.jsx";
 import EmptyState from "../ui/EmptyState.jsx";
 import { money, qtyText } from "../../lib/format.js";
@@ -15,7 +15,9 @@ export default function Ticket({
   onEdit,
   onRemove,
   onClear,
+  onPark,
   onCharge,
+  businessSettings = {},
   isProcessing = false,
   canOverrideCredit = false,
 }) {
@@ -23,18 +25,44 @@ export default function Ticket({
   const [customerQuery, setCustomerQuery] = useState("");
   const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState(false);
   const [authorizedOverride, setAuthorizedOverride] = useState(false);
+  const [isSplit, setIsSplit] = useState(false);
+  const [splitMethod1, setSplitMethod1] = useState("Efectivo");
+  const [splitMethod2, setSplitMethod2] = useState("Transferencia");
+  const [splitAmount1, setSplitAmount1] = useState("");
   const comboboxRef = useRef(null);
 
-  const total = lines.reduce((s, l) => s + l.total, 0);
+  const subtotal = lines.reduce((s, l) => s + l.total, 0);
+  const cashDiscountPct = Math.min(50, Math.max(0, Number(businessSettings?.cashDiscountPct || 0)));
+  const cardSurchargePct = Math.min(50, Math.max(0, Number(businessSettings?.cardSurchargePct || 0)));
+  const discountAmount = !isSplit && method === "Efectivo" && cashDiscountPct > 0 ? Math.round(subtotal * (cashDiscountPct / 100)) : 0;
+  const surchargeAmount = !isSplit && method === "Tarjeta" && cardSurchargePct > 0 ? Math.round(subtotal * (cardSurchargePct / 100)) : 0;
+  const total = Math.max(0, subtotal - discountAmount + surchargeAmount);
+
+  const parsedSplit1 = Math.max(0, Math.round(parseFloat(String(splitAmount1).replace(",", ".")) || 0));
+  const splitAmount2 = Math.max(0, total - parsedSplit1);
+  const splitValid = !isSplit || (parsedSplit1 > 0 && splitAmount2 > 0 && splitMethod1 !== splitMethod2);
+  const splitPayments = isSplit && splitValid
+    ? [
+        { method: splitMethod1, amount: parsedSplit1 },
+        { method: splitMethod2, amount: splitAmount2 },
+      ]
+    : null;
+
+  const fiadoPortion = isSplit
+    ? (splitPayments || []).filter((p) => p.method === "Fiado").reduce((s, p) => s + p.amount, 0)
+    : method === "Fiado"
+    ? total
+    : 0;
+
   const given = parseFloat(String(tendered).replace(",", ".")) || 0;
   const change = given - total;
 
   const selectedCustomer = customers.find((c) => c.id === customerId);
   const customerBalance = selectedCustomer ? (balances[selectedCustomer.id] || 0) : 0;
   const creditLimit = Number(selectedCustomer?.creditLimit || 0);
-  const projectedDebt = customerBalance + total;
-  const isCreditDisabled = method === "Fiado" && selectedCustomer?.allowCredit === false;
-  const isCreditLimitExceeded = method === "Fiado" && creditLimit > 0 && projectedDebt > creditLimit;
+  const projectedDebt = customerBalance + fiadoPortion;
+  const isCreditDisabled = fiadoPortion > 0 && selectedCustomer?.allowCredit === false;
+  const isCreditLimitExceeded = fiadoPortion > 0 && creditLimit > 0 && projectedDebt > creditLimit;
   const isCreditViolation = isCreditDisabled || isCreditLimitExceeded;
   const isBlockedByCreditLimit = isCreditViolation && !(canOverrideCredit && authorizedOverride);
 
@@ -42,22 +70,39 @@ export default function Ticket({
     setCustomerId(id);
     setAuthorizedOverride(false);
     if (!id && method === "Fiado") setMethod("Efectivo");
+    if (!id && splitMethod1 === "Fiado") setSplitMethod1("Efectivo");
+    if (!id && splitMethod2 === "Fiado") setSplitMethod2("Transferencia");
   };
 
-  const isUnderpaid = method === "Efectivo" && given > 0 && given < total;
-  const isFiadoWithoutCustomer = method === "Fiado" && !customerId;
-  const canCharge = lines.length > 0 && total > 0 && !isUnderpaid && !isFiadoWithoutCustomer && !isBlockedByCreditLimit;
+  const isUnderpaid = !isSplit && method === "Efectivo" && given > 0 && given < total;
+  const isFiadoWithoutCustomer = fiadoPortion > 0 && !customerId;
+  const canCharge =
+    lines.length > 0 &&
+    total > 0 &&
+    splitValid &&
+    !isUnderpaid &&
+    !isFiadoWithoutCustomer &&
+    !isBlockedByCreditLimit;
 
-  const charge = () => {
-    if (!canCharge) return;
-    onCharge({
-      tendered: given > 0 ? given : total,
-      change: Math.max(0, change),
-      overrideCreditLimit: authorizedOverride,
-    });
-    setTendered("");
-    setCustomerQuery("");
-    setAuthorizedOverride(false);
+  const charge = async () => {
+    if (!canCharge || isProcessing) return;
+    try {
+      await onCharge({
+        tendered: !isSplit && given > 0 ? given : total,
+        change: !isSplit ? Math.max(0, change) : 0,
+        overrideCreditLimit: authorizedOverride,
+        payments: splitPayments,
+        discountAmount,
+        surchargeAmount,
+      });
+      setTendered("");
+      setCustomerQuery("");
+      setAuthorizedOverride(false);
+      setIsSplit(false);
+      setSplitAmount1("");
+    } catch {
+      // Si el cobro falla, preservamos el importe recibido y override para no obligar a re-ingresar
+    }
   };
 
   // Cierra el combobox al hacer clic afuera
@@ -87,12 +132,25 @@ export default function Ticket({
 
   return (
     <section aria-label="Ticket de venta" className="card flex flex-col gap-5 md:sticky md:top-4">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <h2 className="text-xl font-bold tracking-tight">Ticket</h2>
         {lines.length > 0 && (
-          <button type="button" onClick={onClear} className="inline-flex h-11 items-center gap-2 rounded-2xl px-3 text-sm font-bold text-zinc-800 hover:bg-zinc-100 active:scale-95 dark:text-zinc-200 dark:hover:bg-zinc-800">
-            <Trash size={18} weight="bold" />Vaciar
-          </button>
+          <div className="flex items-center gap-1">
+            {onPark && (
+              <button
+                type="button"
+                onClick={onPark}
+                title="Poner ticket en espera para atender a otro cliente"
+                className="inline-flex h-10 items-center gap-1.5 rounded-2xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-800 hover:bg-amber-100 active:scale-95 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-300"
+              >
+                <ClockCounterClockwise size={16} weight="bold" />
+                En espera
+              </button>
+            )}
+            <button type="button" onClick={onClear} className="inline-flex h-10 items-center gap-1.5 rounded-2xl px-2.5 text-xs font-bold text-zinc-700 hover:bg-zinc-100 active:scale-95 dark:text-zinc-300 dark:hover:bg-zinc-800">
+              <Trash size={16} weight="bold" />Vaciar
+            </button>
+          </div>
         )}
       </div>
 
@@ -273,26 +331,98 @@ export default function Ticket({
         )}
       </div>
 
-      <Segmented label="Forma de pago" cols={2} value={method} onChange={setMethod} options={[
-        { value: "Efectivo", label: "Efectivo", icon: Money },
-        { value: "Transferencia", label: "Transfer.", icon: Bank },
-        { value: "Tarjeta", label: "Tarjeta", icon: CreditCard },
-        { value: "Fiado", label: customerId ? "Fiado" : "Fiado (elegí cliente)", icon: HandCoins, disabled: !customerId },
-      ]} />
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="label mb-0">Forma de pago</span>
+          {lines.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const next = !isSplit;
+                setIsSplit(next);
+                if (next && !splitAmount1) setSplitAmount1(String(Math.round(subtotal / 2)));
+              }}
+              className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition ${
+                isSplit
+                  ? "bg-accent-500 text-zinc-950"
+                  : "border border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+              }`}
+            >
+              <SplitHorizontal size={14} weight="bold" />
+              {isSplit ? "Pago único" : "Dividir pago"}
+            </button>
+          )}
+        </div>
+
+        {!isSplit ? (
+          <Segmented label="" cols={2} value={method} onChange={setMethod} options={[
+            { value: "Efectivo", label: cashDiscountPct > 0 ? `Efectivo (-${cashDiscountPct}%)` : "Efectivo", icon: Money },
+            { value: "Transferencia", label: "Transfer.", icon: Bank },
+            { value: "Tarjeta", label: cardSurchargePct > 0 ? `Tarjeta (+${cardSurchargePct}%)` : "Tarjeta", icon: CreditCard },
+            { value: "Fiado", label: customerId ? "Fiado" : "Fiado (elegí cliente)", icon: HandCoins, disabled: !customerId },
+          ]} />
+        ) : (
+          <div className="space-y-2.5 rounded-2xl border border-accent-400/50 bg-accent-50/40 p-3 dark:border-accent-700/40 dark:bg-accent-950/20">
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                aria-label="Primer medio de pago"
+                className="field h-11 text-sm font-bold"
+                value={splitMethod1}
+                onChange={(e) => setSplitMethod1(e.target.value)}
+              >
+                <option value="Efectivo">Efectivo</option>
+                <option value="Transferencia">Transferencia</option>
+                <option value="Tarjeta">Tarjeta</option>
+                {customerId && <option value="Fiado">Fiado</option>}
+              </select>
+              <input
+                aria-label="Monto primer medio"
+                className="field h-11 font-mono text-base font-bold"
+                inputMode="numeric"
+                placeholder="$0"
+                value={splitAmount1}
+                onChange={(e) => setSplitAmount1(e.target.value.replace(/[^\d]/g, ""))}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2 items-center">
+              <select
+                aria-label="Segundo medio de pago"
+                className="field h-11 text-sm font-bold"
+                value={splitMethod2}
+                onChange={(e) => setSplitMethod2(e.target.value)}
+              >
+                <option value="Transferencia">Transferencia</option>
+                <option value="Efectivo">Efectivo</option>
+                <option value="Tarjeta">Tarjeta</option>
+                {customerId && <option value="Fiado">Fiado</option>}
+              </select>
+              <div className="flex h-11 items-center justify-between rounded-2xl border border-zinc-200 bg-zinc-100 px-3 font-mono text-base font-extrabold dark:border-zinc-700 dark:bg-zinc-800">
+                <span className="text-[11px] font-sans font-semibold text-zinc-500">Resto:</span>
+                <span>{money(splitAmount2)}</span>
+              </div>
+            </div>
+            {!splitValid && (
+              <p role="alert" className="text-xs font-bold text-red-700 dark:text-red-400">
+                Elegí 2 medios distintos y un monto entre $1 y {money(Math.max(0, total - 1))}.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Proyección de deuda para ventas fiadas */}
-      {method === "Fiado" && customerId && total > 0 && (
+      {fiadoPortion > 0 && customerId && total > 0 && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50/70 p-3 text-xs dark:border-amber-900/60 dark:bg-amber-950/30">
           <p className="font-semibold text-amber-900 dark:text-amber-200">
-            Saldo anterior: <span className="font-mono font-bold">{money(customerBalance)}</span> + Esta compra: <span className="font-mono font-bold">{money(total)}</span>
+            Saldo anterior: <span className="font-mono font-bold">{money(customerBalance)}</span> + Fiado: <span className="font-mono font-bold">{money(fiadoPortion)}</span>
           </p>
           <p className="mt-1 font-bold text-amber-950 dark:text-amber-100">
-            Nuevo saldo adeudado: <span className="font-mono text-sm">{money(customerBalance + total)}</span>
+            Nuevo saldo adeudado: <span className="font-mono text-sm">{money(customerBalance + fiadoPortion)}</span>
           </p>
         </div>
       )}
 
-      {method === "Efectivo" && lines.length > 0 && (
+      {!isSplit && method === "Efectivo" && lines.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <label className="label mb-0" htmlFor="tendered">Paga con</label>
@@ -374,6 +504,26 @@ export default function Ticket({
       )}
 
       <div className="border-t border-zinc-200 pt-4 dark:border-zinc-800">
+        {(discountAmount > 0 || surchargeAmount > 0) && (
+          <div className="mb-2 space-y-1 text-xs">
+            <div className="flex justify-between text-zinc-600 dark:text-zinc-400">
+              <span>Subtotal</span>
+              <span className="font-mono font-semibold">{money(subtotal)}</span>
+            </div>
+            {discountAmount > 0 && (
+              <div className="flex justify-between font-bold text-emerald-700 dark:text-emerald-400">
+                <span>Descuento Efectivo ({cashDiscountPct}%)</span>
+                <span className="font-mono">-{money(discountAmount)}</span>
+              </div>
+            )}
+            {surchargeAmount > 0 && (
+              <div className="flex justify-between font-bold text-amber-700 dark:text-amber-400">
+                <span>Recargo Tarjeta ({cardSurchargePct}%)</span>
+                <span className="font-mono">+{money(surchargeAmount)}</span>
+              </div>
+            )}
+          </div>
+        )}
         <div className="mb-4 flex items-baseline justify-between">
           <span className="text-lg font-bold">Total</span>
           <span className="font-mono text-4xl font-bold tracking-tight">{money(total)}</span>

@@ -33,6 +33,8 @@ export const DEFAULT_BUSINESS_SETTINGS = {
   receiptFooter: "Comprobante interno no válido como factura. ¡Gracias por su compra!",
   scaleMode: "weight", // "weight" | "price"
   scalePrefix: "20",   // "20" | "21" | "22"
+  cashDiscountPct: 0,  // % descuento automático por pago en Efectivo
+  cardSurchargePct: 0, // % recargo automático por pago con Tarjeta
 };
 
 export function StoreProvider({ currentUser = null, children }) {
@@ -57,8 +59,10 @@ export function StoreProvider({ currentUser = null, children }) {
   const [supplierPurchases, setSupplierPurchases] = useIndexedCollection("supplier_purchases", []);
   const [supplierPayments, setSupplierPayments] = useIndexedCollection("supplier_payments", []);
   const [cashClosings, setCashClosings] = useIndexedCollection("cash_closings", []);
+  const [heldTickets, setHeldTickets] = useIndexedCollection("held_tickets", [], { immediate: true });
+  const [activeShift, setActiveShift] = useState(null);
   const [businessSettings, setBusinessSettings] = useIndexedCollection("business_settings", DEFAULT_BUSINESS_SETTINGS);
-  const [outbox, setOutbox, isOutboxLoaded] = useIndexedCollection("sync_outbox", []);
+  const [outbox, setOutbox, isOutboxLoaded] = useIndexedCollection("sync_outbox", [], { immediate: true });
   const [toast, setToast] = useState(null);
   const [isOnline, setIsOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
   const [syncStatus, setSyncStatus] = useState(
@@ -104,52 +108,104 @@ export function StoreProvider({ currentUser = null, children }) {
 
     isFlushingRef.current = true;
     try {
-      const remaining = [];
+      const snapshot = [...outbox];
+      const succeededIds = new Set();
+      const updatedFailures = new Map();
+      const idRemap = new Map(); // localId -> serverUUID durante el mismo flush
       let successCount = 0;
       let lastError = null;
 
-      for (const item of outbox) {
+      const remapPayload = (payload) => {
+        if (!payload || typeof payload !== "object") return payload;
+        const next = { ...payload };
+        if (next.customerId && idRemap.has(next.customerId)) next.customerId = idRemap.get(next.customerId);
+        if (next.supplierId && idRemap.has(next.supplierId)) next.supplierId = idRemap.get(next.supplierId);
+        if (next.productId && idRemap.has(next.productId)) next.productId = idRemap.get(next.productId);
+        if (next.id && idRemap.has(next.id)) next.id = idRemap.get(next.id);
+        if (Array.isArray(next.items)) {
+          next.items = next.items.map((it) =>
+            it?.productId && idRemap.has(it.productId) ? { ...it, productId: idRemap.get(it.productId) } : it
+          );
+        }
+        return next;
+      };
+
+      for (const item of snapshot) {
+        if (item.status === "failed_permanent") continue;
+        const payload = remapPayload(item.payload);
         try {
           if (item.action === "createSale") {
-            const dbSale = await supabaseService.createSale(item.payload);
-            if (dbSale) {
-              setSales((prev) => prev.map((s) => (s.id === item.payload.id ? dbSale : s)));
-            }
+            const dbSale = await supabaseService.createSale(payload);
+            if (!dbSale?.id) throw new Error("Venta no confirmada por el servidor.");
+            if (payload.id && dbSale.id !== payload.id) idRemap.set(payload.id, dbSale.id);
+            setSales((prev) => prev.map((s) => (s.id === payload.id ? dbSale : s)));
           } else if (item.action === "voidSale") {
-            await supabaseService.voidSale(item.payload.id);
+            await supabaseService.voidSale(payload.id);
           } else if (item.action === "addMovement") {
-            await supabaseService.addMovement(item.payload);
+            const dbMov = await supabaseService.addMovement(payload);
+            if (!dbMov?.id) throw new Error("Movimiento de stock no confirmado por el servidor.");
           } else if (item.action === "saveProduct") {
-            await supabaseService.saveProduct(item.payload);
+            const dbProd = await supabaseService.saveProduct(payload);
+            if (dbProd?.id && payload.id && dbProd.id !== payload.id) idRemap.set(payload.id, dbProd.id);
           } else if (item.action === "saveCustomer") {
-            await supabaseService.saveCustomer(item.payload);
+            const dbCust = await supabaseService.saveCustomer(payload);
+            if (dbCust?.id && payload.id && dbCust.id !== payload.id) idRemap.set(payload.id, dbCust.id);
           } else if (item.action === "addPayment") {
-            await supabaseService.addPayment(item.payload);
+            const dbPay = await supabaseService.addPayment(payload);
+            if (!dbPay?.id) throw new Error("Pago no confirmado por el servidor.");
           } else if (item.action === "addCashMovement") {
-            await supabaseService.addCashMovement(item.payload);
+            const dbCash = await supabaseService.addCashMovement(payload);
+            if (!dbCash?.id) throw new Error("Movimiento de caja no confirmado por el servidor.");
           } else if (item.action === "saveSupplier") {
-            await supabaseService.saveSupplier(item.payload);
+            const dbSupp = await supabaseService.saveSupplier(payload);
+            if (dbSupp?.id && payload.id && dbSupp.id !== payload.id) idRemap.set(payload.id, dbSupp.id);
           } else if (item.action === "addSupplierPurchase") {
-            await supabaseService.addSupplierPurchase(item.payload);
+            await supabaseService.addSupplierPurchase(payload);
           } else if (item.action === "addSupplierPayment") {
-            await supabaseService.addSupplierPayment(item.payload);
+            await supabaseService.addSupplierPayment(payload);
           } else if (item.action === "saveCashClosing") {
-            await supabaseService.saveCashClosing(item.payload);
+            await supabaseService.saveCashClosing(payload);
           }
+          succeededIds.add(item.id);
           successCount++;
         } catch (itemErr) {
           lastError = itemErr;
-          console.warn("Fallo temporal al sincronizar outbox:", itemErr);
-          remaining.push(item);
+          console.warn("Fallo al sincronizar ítem de outbox:", item.action, itemErr);
+          const errCode = String(itemErr?.code || "");
+          const attempts = (item.attempts || 0) + 1;
+          const isPermanent =
+            errCode === "23505" ||
+            errCode === "23503" ||
+            errCode === "22P02" ||
+            errCode === "42501" ||
+            errCode.startsWith("20") ||
+            errCode === "P0001" ||
+            attempts >= 5;
+
+          updatedFailures.set(item.id, {
+            ...item,
+            payload,
+            attempts,
+            status: isPermanent ? "failed_permanent" : "pending",
+            lastError: parseDatabaseError(itemErr),
+          });
+
           if (typeof navigator !== "undefined" && !navigator.onLine) {
-            const idx = outbox.indexOf(item);
-            remaining.push(...outbox.slice(idx + 1));
             break;
           }
         }
       }
 
-      setOutbox(remaining);
+      // Actualización funcional: preserva cualquier nueva operación encolada mientras corría el flush
+      let remainingCount = 0;
+      setOutbox((prev) => {
+        const next = (prev || [])
+          .filter((it) => !succeededIds.has(it.id))
+          .map((it) => (updatedFailures.has(it.id) ? updatedFailures.get(it.id) : it));
+        remainingCount = next.length;
+        return next;
+      });
+
       if (successCount > 0) {
         notify(`Sincronización: ${successCount} operación(es) enviada(s) a Supabase`);
         const [prods, custs, supps, suppPurchs, suppPymts] = await Promise.all([
@@ -164,22 +220,23 @@ export function StoreProvider({ currentUser = null, children }) {
         if (isAdmin && supps?.length) setSuppliers(supps);
         if (isAdmin && suppPurchs?.length) setSupplierPurchases(suppPurchs);
         if (isAdmin && suppPymts?.length) setSupplierPayments(suppPymts);
-      } else if (remaining.length > 0 && lastError) {
-        notify(`Aviso: ${remaining.length} op. en cola (${parseDatabaseError(lastError)})`);
+      } else if (remainingCount > 0 && lastError) {
+        notify(`Aviso: ${remainingCount} op. en cola (${parseDatabaseError(lastError)})`);
       }
-      return { successCount, remainingCount: remaining.length, lastError };
+      return { successCount, remainingCount, lastError };
     } catch (err) {
       console.error("Error en flushOutbox:", err);
       return { successCount: 0, remainingCount: outbox.length, lastError: err };
     } finally {
       isFlushingRef.current = false;
     }
-  }, [isSupabaseConfigured, outbox, notify, setOutbox, setSales, setProducts, setCustomers, setSuppliers, setSupplierPurchases, setSupplierPayments]);
+  }, [isSupabaseConfigured, isAdmin, outbox, notify, setOutbox, setSales, setProducts, setCustomers, setSuppliers, setSupplierPurchases, setSupplierPayments]);
 
   // Auto-vaciar cola pendiente al iniciar la app si hay conexión y ya cargó IndexedDB
   useEffect(() => {
     if (!isSupabaseConfigured || !isOutboxLoaded || !isOnline) return;
-    if (outbox && outbox.length > 0) {
+    const hasPending = (outbox || []).some((it) => it.status !== "failed_permanent");
+    if (hasPending) {
       flushOutbox();
     }
   }, [isOutboxLoaded, isOnline]);
@@ -190,8 +247,8 @@ export function StoreProvider({ currentUser = null, children }) {
       setIsOnline(true);
       setSyncStatus("syncing");
       notify("🌐 Conexión restablecida. Sincronizando cola de operaciones...");
-      flushOutbox().then(() => {
-        setSyncStatus("synced");
+      flushOutbox().then((res) => {
+        setSyncStatus(res && res.remainingCount > 0 ? "error" : "synced");
       }).catch(() => {
         setSyncStatus("error");
       });
@@ -252,6 +309,8 @@ export function StoreProvider({ currentUser = null, children }) {
           isAdmin ? supabaseService.getSupplierPurchases() : Promise.resolve([]),
           isAdmin ? supabaseService.getSupplierPayments() : Promise.resolve([]),
           supabaseService.getBusinessSettings(),
+          supabaseService.getCashClosings(),
+          supabaseService.getActiveCashShift(),
         ]);
 
         const val = (idx, fallback = []) =>
@@ -274,6 +333,8 @@ export function StoreProvider({ currentUser = null, children }) {
           if (settled[8].status === "fulfilled") setSupplierPayments(isAdmin ? val(8, []) : []);
           const bizSettings = val(9, null);
           if (bizSettings) setBusinessSettings((prev) => ({ ...DEFAULT_BUSINESS_SETTINGS, ...prev, ...bizSettings }));
+          if (settled[10].status === "fulfilled") setCashClosings(val(10, []));
+          if (settled[11].status === "fulfilled") setActiveShift(settled[11].value || null);
           setSyncStatus(failedCount === settled.length ? "error" : "synced");
         }
       } catch (err) {
@@ -332,39 +393,78 @@ export function StoreProvider({ currentUser = null, children }) {
   }, [customers]);
 
   const actions = {
-    async completeSale({ items, customerId, method, tendered, change, overrideCreditLimit = false }) {
+    async completeSale({
+      items,
+      customerId,
+      method,
+      tendered,
+      change,
+      overrideCreditLimit = false,
+      payments = null,
+      discountAmount = 0,
+      surchargeAmount = 0,
+    }) {
       try {
-        requireRole(["admin", "cajero", "stock"], "registrar ventas");
+        requireRole(["admin", "cajero"], "registrar ventas");
         const effectiveOverride = isAdmin ? Boolean(overrideCreditLimit) : false;
+        const cleanDiscount = Math.max(0, Math.round(Number(discountAmount || 0)));
+        const cleanSurcharge = Math.max(0, Math.round(Number(surchargeAmount || 0)));
+        const hasSplitPayments = Array.isArray(payments) && payments.length > 0;
+        const effectiveMethod = hasSplitPayments ? (payments.length === 1 ? payments[0].method : "Mixto") : method;
 
         // Validación de Dominio y Negocio
-        const { validTotal, validTendered } = validateSaleData({
+        const { validTotal: subtotalTotal, validTendered } = validateSaleData({
           items,
-          method,
+          method: hasSplitPayments ? payments[0].method : method,
           customerId,
-          tendered,
+          tendered: hasSplitPayments ? 0 : tendered,
         });
 
+        const finalTotal = Math.max(1, Math.round(subtotalTotal - cleanDiscount + cleanSurcharge));
+        const fiadoAmount = hasSplitPayments
+          ? payments.filter((p) => p.method === "Fiado").reduce((s, p) => s + Number(p.amount || 0), 0)
+          : effectiveMethod === "Fiado"
+          ? finalTotal
+          : 0;
+
+        if (fiadoAmount > 0 && !customerId) {
+          throw new ValidationError("Debe seleccionar un cliente para incluir un monto a Fiado.");
+        }
+
         // Verificación estricta de cupo de fiado y riesgo crediticio
-        if (method === "Fiado" && customerId) {
+        if (fiadoAmount > 0 && customerId) {
           const cust = customers.find((c) => c.id === customerId);
           if (cust && cust.allowCredit === false && !effectiveOverride) {
             throw new ValidationError("Este cliente tiene las ventas a fiado inhabilitadas. Requiere autorización de supervisor.");
           }
           const creditLimit = Number(cust?.creditLimit || 0);
           const currentDebt = Number(cust?.balance || 0);
-          if (creditLimit > 0 && (currentDebt + validTotal) > creditLimit && !effectiveOverride) {
+          if (creditLimit > 0 && (currentDebt + fiadoAmount) > creditLimit && !effectiveOverride) {
             throw new ValidationError(
-              `Límite de fiado superado ($${creditLimit.toLocaleString("es-AR")}). Deuda: $${currentDebt.toLocaleString("es-AR")}, Venta: $${validTotal.toLocaleString("es-AR")}. Requiere clave de supervisor.`
+              `Límite de fiado superado ($${creditLimit.toLocaleString("es-AR")}). Deuda: $${currentDebt.toLocaleString("es-AR")}, Fiado: $${fiadoAmount.toLocaleString("es-AR")}. Requiere clave de supervisor.`
+            );
+          }
+        }
+
+        // Regla estricta de negocio: no se puede vender con stock <= 0 ni superar el stock disponible
+        const prodMap = new Map(products.map((p) => [p.id, p]));
+        for (const it of items) {
+          const prod = prodMap.get(it.productId);
+          if (!prod) {
+            throw new ValidationError(`Producto no encontrado en el catálogo: ${it.name || it.productId}`);
+          }
+          const currentStock = Math.round(Number(prod.stock || 0) * 1000) / 1000;
+          if (currentStock <= 0 || Number(it.qty) > currentStock) {
+            throw new ValidationError(
+              `Stock insuficiente para "${prod.name}" (disponible: ${currentStock} ${prod.unit}, solicitado: ${it.qty} ${prod.unit}).`
             );
           }
         }
 
         // Congelar el costo unitario histórico de cada corte al momento de emitir el ticket
-        const prodCostMap = new Map(products.map((p) => [p.id, Number(p.cost || 0)]));
         const enrichedItems = items.map((it) => ({
           ...it,
-          cost: it.cost != null ? Number(it.cost) : (prodCostMap.get(it.productId) || 0),
+          cost: it.cost != null ? Number(it.cost) : Number(prodMap.get(it.productId)?.cost || 0),
         }));
 
         const tempId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uid();
@@ -372,21 +472,26 @@ export function StoreProvider({ currentUser = null, children }) {
           id: tempId,
           date: new Date().toISOString(),
           items: enrichedItems,
-          total: validTotal,
-          method,
+          subtotal: subtotalTotal,
+          discountAmount: cleanDiscount,
+          surchargeAmount: cleanSurcharge,
+          total: finalTotal,
+          method: effectiveMethod,
+          payments: hasSplitPayments ? payments : null,
+          shiftId: activeShift?.id || null,
           customerId: customerId || null,
-          tendered: validTendered || validTotal,
-          change: change && change >= 0 ? change : Math.max(0, (validTendered || validTotal) - validTotal),
+          tendered: validTendered || finalTotal,
+          change: change && change >= 0 ? change : Math.max(0, (validTendered || finalTotal) - finalTotal),
         };
 
         setSales((p) => [localSale, ...p]);
         shiftStock(enrichedItems, -1);
 
-        // Si es Fiado, registrar incremento de deuda de forma optimista inmediata
-        if (method === "Fiado" && customerId) {
+        // Si hubo porción Fiado, registrar incremento de deuda de forma optimista inmediata
+        if (fiadoAmount > 0 && customerId) {
           setCustomers((prev) =>
             prev.map((c) =>
-              c.id === customerId ? { ...c, balance: (c.balance || 0) + validTotal } : c
+              c.id === customerId ? { ...c, balance: (c.balance || 0) + fiadoAmount } : c
             )
           );
         }
@@ -398,17 +503,21 @@ export function StoreProvider({ currentUser = null, children }) {
             const dbSale = await supabaseService.createSale({
               items: enrichedItems,
               customerId,
-              method,
+              method: effectiveMethod,
               tendered: localSale.tendered,
               change: localSale.change,
               clientMutationId: tempId,
               overrideCreditLimit: effectiveOverride,
+              payments: hasSplitPayments ? payments : null,
+              shiftId: activeShift?.id || null,
+              discountAmount: cleanDiscount,
+              surchargeAmount: cleanSurcharge,
             });
             if (dbSale) {
               setSales((prev) =>
                 prev.map((s) => (s.id === tempId ? { ...s, id: dbSale.id, ticketNumber: dbSale.ticketNumber } : s))
               );
-              if (method === "Fiado" && customerId) {
+              if (fiadoAmount > 0 && customerId) {
                 const custs = await supabaseService.getCustomers();
                 if (custs.length) setCustomers(custs);
               }
@@ -416,6 +525,28 @@ export function StoreProvider({ currentUser = null, children }) {
             }
           } catch (err) {
             console.error("Error al persistir venta en Supabase:", err);
+            const errCode = String(err?.code || "");
+            const isServerBusinessRejection =
+              errCode.startsWith("20") ||
+              errCode === "42501" ||
+              errCode.startsWith("22") ||
+              errCode.startsWith("23") ||
+              errCode === "P0001";
+
+            if (isServerBusinessRejection) {
+              // Revertir estado optimista si el servidor rechazó por regla de negocio o permisos
+              setSales((prev) => prev.filter((s) => s.id !== tempId));
+              shiftStock(enrichedItems, 1);
+              if (fiadoAmount > 0 && customerId) {
+                setCustomers((prev) =>
+                  prev.map((c) =>
+                    c.id === customerId ? { ...c, balance: Math.max(0, (c.balance || 0) - fiadoAmount) } : c
+                  )
+                );
+              }
+              throw err;
+            }
+
             const parsed = parseDatabaseError(err);
             setOutbox((prev) => [
               ...prev,
@@ -605,6 +736,7 @@ export function StoreProvider({ currentUser = null, children }) {
           ...prod,
           name: cleanName,
           price: cleanPrice,
+          cost: Math.max(0, Number(prod.cost || 0)),
           minStock: cleanMinStock,
           unit: cleanUnit,
           plu: cleanPlu,
@@ -623,7 +755,7 @@ export function StoreProvider({ currentUser = null, children }) {
           try {
             const saved = await supabaseService.saveProduct(validatedProd);
             if (saved) {
-              setProducts((prev) => prev.map((x) => (x.id === validatedProd.id || x.name === saved.name ? saved : x)));
+              setProducts((prev) => prev.map((x) => (x.id === validatedProd.id ? saved : x)));
             }
           } catch (err) {
             console.error("Error al guardar producto en Supabase:", err);
@@ -643,6 +775,7 @@ export function StoreProvider({ currentUser = null, children }) {
 
     async deleteProduct(id) {
       try {
+        requireRole("admin", "eliminar productos");
         if (!id) throw new ValidationError("Identificador de producto no válido.");
         setProducts((p) => p.filter((x) => x.id !== id));
 
@@ -652,6 +785,7 @@ export function StoreProvider({ currentUser = null, children }) {
           } catch (err) {
             console.error("Error al eliminar producto en Supabase:", err);
             notify("Error al eliminar en Supabase: " + parseDatabaseError(err));
+            throw err;
           }
         }
       } catch (err) {
@@ -662,6 +796,7 @@ export function StoreProvider({ currentUser = null, children }) {
     },
 
     async bulkUpdatePrices({ categoryName = "Todas", type = "percentage", value = 0, roundTo = 10, targetField = "price" }) {
+      requireRole("admin", "actualizar precios masivamente");
       const numVal = Number(value);
       if (isNaN(numVal) || numVal === 0) {
         throw new ValidationError("El valor de ajuste debe ser un número distinto de cero.");
@@ -739,8 +874,21 @@ export function StoreProvider({ currentUser = null, children }) {
           address: cleanAddress,
         };
 
+        // Validar DNI único e irrepetible en cartera de clientes
+        if (cleanDni) {
+          const duplicate = customers.find(
+            (x) => x.id !== validatedCust.id && x.dni && String(x.dni).replace(/[^\d]/g, "") === cleanDni
+          );
+          if (duplicate) {
+            throw new ValidationError(
+              `Ya existe un cliente registrado con el DNI ${cleanDni} (${duplicate.name}). El DNI no se puede repetir.`
+            );
+          }
+        }
+
+        const existedBefore = customers.some((x) => x.id === validatedCust.id);
         setCustomers((p) =>
-          p.some((x) => x.id === validatedCust.id)
+          existedBefore
             ? p.map((x) => (x.id === validatedCust.id ? validatedCust : x))
             : [...p, validatedCust]
         );
@@ -749,9 +897,18 @@ export function StoreProvider({ currentUser = null, children }) {
           try {
             const saved = await supabaseService.saveCustomer(validatedCust);
             if (saved) {
-              setCustomers((prev) => prev.map((x) => (x.id === validatedCust.id || x.name === saved.name ? saved : x)));
+              setCustomers((prev) => prev.map((x) => (x.id === validatedCust.id ? saved : x)));
             }
           } catch (err) {
+            // Si PostgreSQL rechaza por DNI duplicado (23505), revertir alta optimista y alertar
+            if (err?.code === "23505" && String(err?.message || "").toLowerCase().includes("dni")) {
+              if (!existedBefore) {
+                setCustomers((prev) => prev.filter((x) => x.id !== validatedCust.id));
+              }
+              throw new ValidationError(
+                `Ya existe un cliente registrado con el DNI ${cleanDni}. El DNI es único y no se puede repetir.`
+              );
+            }
             console.error("Error al guardar cliente en Supabase:", err);
             setOutbox((prev) => [
               ...prev,
@@ -769,6 +926,7 @@ export function StoreProvider({ currentUser = null, children }) {
 
     async deleteCustomer(id) {
       try {
+        requireRole("admin", "eliminar clientes");
         if (!id) throw new ValidationError("Identificador de cliente no válido.");
         setCustomers((p) => p.filter((x) => x.id !== id));
 
@@ -778,6 +936,7 @@ export function StoreProvider({ currentUser = null, children }) {
           } catch (err) {
             console.error("Error al eliminar cliente en Supabase:", err);
             notify("Error al eliminar en Supabase: " + parseDatabaseError(err));
+            throw err;
           }
         }
       } catch (err) {
@@ -927,6 +1086,7 @@ export function StoreProvider({ currentUser = null, children }) {
           isAdmin ? supabaseService.getSupplierPurchases() : Promise.resolve([]),
           isAdmin ? supabaseService.getSupplierPayments() : Promise.resolve([]),
           supabaseService.getBusinessSettings(),
+          supabaseService.getCashClosings(),
         ]);
         const val = (idx, fallback = []) =>
           settled[idx]?.status === "fulfilled" && settled[idx].value != null ? settled[idx].value : fallback;
@@ -942,6 +1102,7 @@ export function StoreProvider({ currentUser = null, children }) {
         if (settled[8].status === "fulfilled") setSupplierPayments(isAdmin ? val(8, []) : []);
         const bizSettings = val(9, null);
         if (bizSettings) setBusinessSettings((prev) => ({ ...DEFAULT_BUSINESS_SETTINGS, ...prev, ...bizSettings }));
+        if (settled[10].status === "fulfilled") setCashClosings(val(10, []));
         setSyncStatus("synced");
         notify("Base de datos sincronizada con éxito");
         return { success: true };
@@ -1152,6 +1313,7 @@ export function StoreProvider({ currentUser = null, children }) {
     },
 
     exportAll() {
+      requireRole("admin", "exportar respaldos");
       return JSON.stringify({
         version: 3,
         exportedAt: new Date().toISOString(),
@@ -1283,13 +1445,19 @@ export function StoreProvider({ currentUser = null, children }) {
     },
 
     async deleteSupplier(id) {
+      requireRole("admin", "eliminar proveedores");
       if (!id) return;
+      const target = suppliers.find((s) => s.id === id);
+      if (target && Number(target.balance || 0) > 0) {
+        throw new ValidationError(`No podés eliminar a "${target.name}" mientras tenga deuda pendiente.`);
+      }
       setSuppliers((prev) => prev.filter((s) => s.id !== id));
       if (isSupabaseConfigured) {
         try {
           await supabaseService.deleteSupplier(id);
         } catch (err) {
           console.error("Error al eliminar proveedor:", err);
+          throw err;
         }
       }
       notify("Proveedor eliminado");
@@ -1478,6 +1646,63 @@ export function StoreProvider({ currentUser = null, children }) {
       notify(`Pago a proveedor registrado: -$${numAmt.toLocaleString("es-AR")}`);
       return localPay;
     },
+    async openCashShift({ openingCash = 0, notes = "" } = {}) {
+      requireRole(["admin", "cajero"], "abrir turno de caja");
+      const cleanCash = Math.max(0, Math.round(Number(openingCash || 0)));
+      if (isSupabaseConfigured) {
+        const res = await supabaseService.openCashShift({ openingCash: cleanCash, notes });
+        if (res?.id) {
+          setActiveShift({
+            id: res.id,
+            openedAt: res.openedAt,
+            openingCash: Number(res.openingCash || 0),
+            openedBy: res.openedBy,
+            status: "open",
+            notes: notes || "",
+          });
+          notify(res.alreadyOpen ? "Ya había un turno de caja abierto." : `Turno abierto con fondo inicial de $${cleanCash.toLocaleString("es-AR")}`);
+          return res;
+        }
+      }
+      const localShift = { id: uid(), openedAt: new Date().toISOString(), openingCash: cleanCash, status: "open", notes: notes || "" };
+      setActiveShift(localShift);
+      notify(`Turno abierto localmente con fondo de $${cleanCash.toLocaleString("es-AR")}`);
+      return localShift;
+    },
+
+    async closeCashShift({ shiftId, countedCash = 0, notes = "" }) {
+      requireRole(["admin", "cajero"], "cerrar turno de caja");
+      const cleanCounted = Math.max(0, Math.round(Number(countedCash || 0)));
+      if (isSupabaseConfigured && shiftId) {
+        const res = await supabaseService.closeCashShift({ shiftId, countedCash: cleanCounted, notes });
+        setActiveShift(null);
+        const closings = await supabaseService.getCashClosings().catch(() => []);
+        if (closings.length) setCashClosings(closings);
+        notify("Turno de caja cerrado y auditado.");
+        return res;
+      }
+      setActiveShift(null);
+      return { status: "closed", countedCash: cleanCounted };
+    },
+
+    parkTicket({ lines, customerId, method, label }) {
+      if (!Array.isArray(lines) || lines.length === 0) return null;
+      const ticket = {
+        id: uid(),
+        label: label || `Espera (${lines.length} ${lines.length === 1 ? "corte" : "cortes"})`,
+        lines,
+        customerId: customerId || "",
+        method: method || "Efectivo",
+        createdAt: new Date().toISOString(),
+      };
+      setHeldTickets((prev) => [ticket, ...(prev || [])].slice(0, 5));
+      notify(`Ticket pausado en espera (${ticket.label})`);
+      return ticket;
+    },
+
+    removeHeldTicket(id) {
+      setHeldTickets((prev) => (prev || []).filter((t) => t.id !== id));
+    },
   };
 
   const value = {
@@ -1491,12 +1716,15 @@ export function StoreProvider({ currentUser = null, children }) {
     supplierPurchases,
     supplierPayments,
     cashClosings,
+    heldTickets,
+    activeShift,
     businessSettings: { ...DEFAULT_BUSINESS_SETTINGS, ...(businessSettings || {}) },
     balances,
     outbox,
     outboxCount: outbox ? outbox.length : 0,
     flushOutbox,
     isOnline,
+    isAdmin,
     notify,
     syncStatus,
     isSupabaseConfigured,

@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Check } from "@phosphor-icons/react";
+import { Check, WarningCircle } from "@phosphor-icons/react";
 import Modal from "../ui/Modal.jsx";
 import { uid } from "../../lib/format.js";
 
-export default function CustomerForm({ customer, onSave, onClose }) {
+export default function CustomerForm({ customer, existingCustomers = [], onSave, onClose }) {
   const [f, setF] = useState({
     name: customer?.name || "",
     dni: customer?.dni || "",
@@ -13,29 +13,60 @@ export default function CustomerForm({ customer, onSave, onClose }) {
     allowCredit: customer ? customer.allowCredit !== false : true,
   });
   const [error, setError] = useState("");
-  const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+  const [saving, setSaving] = useState(false);
 
-  const submit = (e) => {
+  const normalizedInputDni = f.dni ? f.dni.trim().replace(/[^\d]/g, "") : "";
+  const duplicateByDni =
+    normalizedInputDni.length >= 6
+      ? existingCustomers.find(
+          (c) => c.id !== customer?.id && c.dni && String(c.dni).replace(/[^\d]/g, "") === normalizedInputDni
+        )
+      : null;
+
+  const set = (k) => (e) => {
+    setError("");
+    setF((p) => ({ ...p, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+  };
+
+  const submit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setError("");
     if (!f.name.trim()) return setError("Escribí el nombre del cliente.");
     const cleanDni = f.dni ? f.dni.trim().replace(/[^\d]/g, "") : "";
     if (f.dni && cleanDni.length < 6) {
       return setError("El DNI debe tener al menos 6 dígitos numéricos.");
     }
+    if (duplicateByDni) {
+      return setError(
+        `Ya existe un cliente con el DNI ${cleanDni} (${duplicateByDni.name}). El DNI es único y no se puede repetir.`
+      );
+    }
     const cleanPhone = f.phone ? f.phone.trim().replace(/[^\d+ -]/g, "") : "";
-    const cleanCreditLimit = parseFloat(String(f.creditLimit).replace(",", ".")) || 0;
+    const parsedCreditLimit = f.creditLimit === "" ? 0 : parseFloat(String(f.creditLimit).replace(",", "."));
+    if (isNaN(parsedCreditLimit) || parsedCreditLimit < 0) {
+      return setError("El límite de fiado no puede ser negativo.");
+    }
+    const cleanCreditLimit = Math.round(parsedCreditLimit);
 
     const newId = customer?.id || (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uid());
 
-    onSave({
-      id: newId,
-      name: f.name.trim(),
-      dni: cleanDni || "",
-      phone: cleanPhone,
-      address: f.address.trim(),
-      creditLimit: cleanCreditLimit,
-      allowCredit: f.allowCredit,
-    });
+    setSaving(true);
+    try {
+      await onSave({
+        id: newId,
+        name: f.name.trim(),
+        dni: cleanDni || "",
+        phone: cleanPhone,
+        address: f.address.trim(),
+        creditLimit: cleanCreditLimit,
+        allowCredit: f.allowCredit,
+      });
+    } catch (err) {
+      setError(err?.message || "No se pudo guardar el cliente.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -95,8 +126,26 @@ export default function CustomerForm({ customer, onSave, onClose }) {
             />
           </div>
         )}
-        {error && <p role="alert" className="text-sm font-bold text-red-700 dark:text-red-400">{error}</p>}
-        <button type="submit" className="btn-primary h-16 w-full text-lg"><Check size={24} weight="bold" />Guardar cliente</button>
+        {(error || duplicateByDni) && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-2xl border-2 border-red-500/40 bg-red-50 p-3.5 text-xs font-bold text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+          >
+            <WarningCircle size={20} weight="fill" className="shrink-0 text-red-600 dark:text-red-400" />
+            <span>
+              {error ||
+                `Ya hay un cliente registrado con el DNI ${normalizedInputDni} (${duplicateByDni.name}). El DNI es único y no se puede repetir.`}
+            </span>
+          </div>
+        )}
+        <button
+          type="submit"
+          disabled={saving || Boolean(duplicateByDni)}
+          className="btn-primary h-16 w-full text-lg disabled:opacity-50"
+        >
+          <Check size={24} weight="bold" />
+          {saving ? "Guardando..." : "Guardar cliente"}
+        </button>
       </form>
     </Modal>
   );

@@ -11,28 +11,39 @@ export default function SupplierForm({ supplier, onSave, onDelete, onClose }) {
   const [phone, setPhone] = useState(supplier?.phone || "");
   const [category, setCategory] = useState(supplier?.category || "Frigorífico");
   const [notes, setNotes] = useState(supplier?.notes || "");
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const hasActiveDebt = Number(supplier?.balance || 0) > 0;
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
+    setError("");
     if (!name.trim()) return setError("Escribí el nombre del proveedor o distribuidor.");
 
     const newId = supplier?.id || (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : undefined);
-    onSave({
-      id: newId,
-      name: name.trim(),
-      cuitDni: cuitDni.trim(),
-      phone: phone.trim(),
-      category,
-      notes: notes.trim(),
-    });
+    setSubmitting(true);
+    try {
+      await onSave({
+        id: newId,
+        name: name.trim(),
+        cuitDni: cuitDni.trim(),
+        phone: phone.trim(),
+        category,
+        notes: notes.trim(),
+      });
+    } catch (err) {
+      setError(err?.message || "No se pudo guardar el proveedor.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <Modal title={supplier ? "Editar Proveedor" : "Nuevo Proveedor"} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4" noValidate>
         {error && (
-          <div className="rounded-xl border border-red-500/30 bg-red-50 p-3 text-xs font-semibold text-red-700 dark:border-red-500/20 dark:bg-red-950/30 dark:text-red-300">
+          <div role="alert" className="rounded-xl border border-red-500/30 bg-red-50 p-3 text-xs font-semibold text-red-700 dark:border-red-500/20 dark:bg-red-950/30 dark:text-red-300">
             {error}
           </div>
         )}
@@ -109,7 +120,7 @@ export default function SupplierForm({ supplier, onSave, onDelete, onClose }) {
         </div>
 
         <div className="flex gap-2.5 pt-2">
-          {supplier && onDelete && (
+          {supplier && onDelete && !hasActiveDebt && (
             <ConfirmButton
               className="flex-1 font-bold"
               label="Dar de baja proveedor"
@@ -127,12 +138,12 @@ export default function SupplierForm({ supplier, onSave, onDelete, onClose }) {
               Dar de baja
             </ConfirmButton>
           )}
-          <button type="button" className="btn-ghost flex-1 font-bold" onClick={onClose}>
+          <button type="button" className="btn-ghost flex-1 font-bold" onClick={onClose} disabled={submitting}>
             Cancelar
           </button>
-          <button type="submit" className="btn-primary flex-1 font-bold shadow-md">
+          <button type="submit" disabled={submitting} className="btn-primary flex-1 font-bold shadow-md disabled:opacity-50">
             <Check size={18} weight="bold" />
-            Guardar
+            {submitting ? "Guardando..." : "Guardar"}
           </button>
         </div>
       </form>

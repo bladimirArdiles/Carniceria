@@ -39,7 +39,30 @@ export const authService = {
             .eq("id", session.user.id)
             .single();
 
-          if (profileError || !profile || profile.is_active !== true || !VALID_ROLES.has(profile.role)) {
+          if (profileError) {
+            const msg = String(profileError.message || "").toLowerCase();
+            const isOfflineOrNetwork =
+              (typeof navigator !== "undefined" && navigator.onLine === false) ||
+              !profileError.code ||
+              msg.includes("failed to fetch") ||
+              msg.includes("network") ||
+              msg.includes("timeout") ||
+              msg.includes("load failed");
+
+            if (isOfflineOrNetwork) {
+              // Nunca expulsar al operador por un corte temporal de internet
+              if (activeSessionMemory && activeSessionMemory.id === session.user.id) {
+                return activeSessionMemory;
+              }
+              throw profileError;
+            }
+
+            activeSessionMemory = null;
+            await supabase.auth.signOut();
+            return null;
+          }
+
+          if (!profile || profile.is_active !== true || !VALID_ROLES.has(profile.role)) {
             activeSessionMemory = null;
             await supabase.auth.signOut();
             return null;

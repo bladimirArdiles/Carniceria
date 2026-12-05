@@ -100,6 +100,7 @@ export default function Reports() {
     cashMovements,
     products,
     supplierPayments,
+    isAdmin,
     getAuditLogs,
     voidSale,
     saveCashClosing,
@@ -167,15 +168,10 @@ export default function Reports() {
     }
   }, [dateMode, startDate, endDate, exactDate, filterYear, filterMonth, loadSalesRange]);
 
-  // Filtrado integral por fecha y método de pago con cálculo estricto en hora local
-  const filteredSales = useMemo(() => {
+  // Ventas del período completo (sin filtrar por método de pago) para Cierre Z íntegro
+  const periodSalesAllMethods = useMemo(() => {
     return sales.filter((s) => {
       if (!s || s.status === "voided") return false;
-
-      // Filtro por método de pago
-      if (filterMethod !== "all" && s.method !== filterMethod) return false;
-
-      // Filtro por fecha usando fecha local estricta
       const saleDay = dayKey(s.date);
       if (dateMode === "day") {
         if (exactDate && saleDay !== exactDate) return false;
@@ -189,7 +185,13 @@ export default function Reports() {
       }
       return true;
     });
-  }, [sales, filterMethod, dateMode, exactDate, startDate, endDate, filterYear, filterMonth]);
+  }, [sales, dateMode, exactDate, startDate, endDate, filterYear, filterMonth]);
+
+  // Filtrado integral por fecha y método de pago con cálculo estricto en hora local
+  const filteredSales = useMemo(() => {
+    if (filterMethod === "all") return periodSalesAllMethods;
+    return periodSalesAllMethods.filter((s) => s.method === filterMethod);
+  }, [periodSalesAllMethods, filterMethod]);
 
   // Pagos reales cobrados filtrados estrictamente por el mismo período
   const filteredPayments = useMemo(() => {
@@ -390,10 +392,10 @@ export default function Reports() {
     rows.push([
       sanitizeCsvCell(`TOTALES (${periodLabel})`),
       sanitizeCsvCell(`${filteredSales.length} ventas`),
-      '""',
-      '""',
-      '""',
-      '""',
+      "",
+      "",
+      "",
+      "",
       sanitizeCsvCell(num(Math.round(grandTotalKilos * 1000) / 1000)),
       Math.round(grandTotalRevenue),
     ]);
@@ -412,12 +414,13 @@ export default function Reports() {
 
   const reprintSale = (sale) => {
     const customer = customers.find((c) => c.id === sale.customerId);
+    const currentDebt = sale.customerId ? (balances[sale.customerId] || 0) : 0;
     setSelectedSaleForReceipt({
       ...sale,
       customer,
       tendered: sale.tendered || sale.total,
       change: sale.change || 0,
-      newBalance: 0,
+      newBalance: sale.method === "Fiado" ? currentDebt : 0,
     });
   };
 
@@ -1116,20 +1119,25 @@ export default function Reports() {
                   >
                     <Printer size={18} weight="bold" />
                   </button>
-                  <ConfirmButton
-                    label="Anular venta y devolver stock"
-                    confirmTitle={`¿Anular venta de ${money(v.total)}?`}
-                    confirmMessage="La venta quedará marcada como anulada en la bitácora de auditoría."
-                    consequences={[
-                      "Se devolverá automáticamente al inventario el stock de todos los cortes de este ticket.",
-                      v.method === "Fiado"
-                        ? "Al ser una venta a Fiado, se descontará este monto de la deuda actual del cliente."
-                        : "El importe dejará de contabilizarse en el Cierre Z y en la caja del período.",
-                      "Esta venta dejará de sumarse en las estadísticas del día, mes y año.",
-                    ]}
-                    confirmActionText="Sí, anular venta"
-                    onConfirm={() => { voidSale(v.id); notify("Venta anulada, stock devuelto"); }}
-                  />
+                  {isAdmin && (
+                    <ConfirmButton
+                      label="Anular venta y devolver stock"
+                      confirmTitle={`¿Anular venta de ${money(v.total)}?`}
+                      confirmMessage="La venta quedará marcada como anulada en la bitácora de auditoría."
+                      consequences={[
+                        "Se devolverá automáticamente al inventario el stock de todos los cortes de este ticket.",
+                        v.method === "Fiado"
+                          ? "Al ser una venta a Fiado, se descontará este monto de la deuda actual del cliente."
+                          : "El importe dejará de contabilizarse en el Cierre Z y en la caja del período.",
+                        "Esta venta dejará de sumarse en las estadísticas del día, mes y año.",
+                      ]}
+                      confirmActionText="Sí, anular venta"
+                      onConfirm={async () => {
+                        await voidSale(v.id);
+                        notify("Venta anulada, stock devuelto");
+                      }}
+                    />
+                  )}
                 </li>
               ))}
             </ul>
@@ -1150,7 +1158,9 @@ export default function Reports() {
       {/* Copia de seguridad */}
       <section className="card space-y-3">
         <h2 className="text-lg font-bold tracking-tight">Copia de seguridad</h2>
-        <p className="text-sm text-zinc-700 dark:text-zinc-300">Tus datos viven solo en este navegador. Descargá un respaldo seguido y guardalo en otro lugar.</p>
+        <p className="text-sm text-zinc-700 dark:text-zinc-300">
+          Tus datos se sincronizan en la nube (Supabase) con respaldo local offline. También podés descargar una copia JSON de seguridad cuando quieras.
+        </p>
         <input ref={fileRef} type="file" accept="application/json,.json" className="sr-only" aria-label="Elegir archivo de respaldo" onChange={upload} />
         <div className="grid gap-3 sm:grid-cols-2">
           <button type="button" className="btn-ghost" onClick={download}><DownloadSimple size={22} weight="bold" />Descargar respaldo</button>
@@ -1158,10 +1168,10 @@ export default function Reports() {
         </div>
       </section>
 
-      {/* Modal de Cierre de Caja Z con cálculo estricto de egresos */}
+      {/* Modal de Cierre de Caja Z con cálculo estricto de egresos (siempre todos los medios de pago del período) */}
       {showCashClosing && (
         <CashClosingModal
-          sales={filteredSales}
+          sales={periodSalesAllMethods}
           payments={filteredPayments}
           cashMovements={filteredCashMovements}
           dateLabel={periodLabel}

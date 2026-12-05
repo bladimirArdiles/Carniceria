@@ -83,7 +83,31 @@ export function parseBarcode(rawBarcode, productsList = [], options = {}) {
       return { success: false, error: "Lectura vacía o inválida del escáner." };
     }
 
-    const clean = rawBarcode.trim().replace(/\D/g, ""); // Extraer estrictamente dígitos numéricos
+    const trimmedRaw = rawBarcode.trim();
+    const clean = trimmedRaw.replace(/\D/g, ""); // Extraer dígitos numéricos para EAN-13
+
+    if (trimmedRaw.length < 3) {
+      return { success: false, error: "Código de barras demasiado corto." };
+    }
+
+    // 0. Coincidencia exacta directa (soporta códigos alfanuméricos como SKU-123)
+    const exactMatch = productsList.find((p) => {
+      if (!p || p.is_active === false) return false;
+      return p.barcode && p.barcode.trim().toLowerCase() === trimmedRaw.toLowerCase();
+    });
+    if (exactMatch && !(clean.length === 13 && (clean.startsWith("20") || clean.startsWith("21") || clean.startsWith("22")))) {
+      const defaultQty = exactMatch.unit === "kg" ? 1.0 : 1;
+      const total = Math.round(defaultQty * (exactMatch.price || 0));
+      return {
+        success: true,
+        type: "direct_item",
+        product: exactMatch,
+        qty: defaultQty,
+        total,
+        rawBarcode: trimmedRaw,
+        message: `${exactMatch.name}: 1 ${exactMatch.unit === "kg" ? "kg" : "unidad"}`,
+      };
+    }
 
     if (clean.length < 3) {
       return { success: false, error: "Código de barras demasiado corto." };
@@ -217,13 +241,21 @@ export function parseBarcode(rawBarcode, productsList = [], options = {}) {
  * 
  * @param {'success' | 'error'} type 
  */
+let sharedAudioCtx = null;
+
 export function playScannerBeep(type = "success") {
   try {
     if (typeof window === "undefined") return;
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return;
 
-    const ctx = new AudioContextClass();
+    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+      sharedAudioCtx = new AudioContextClass();
+    }
+    const ctx = sharedAudioCtx;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
 

@@ -7,9 +7,14 @@ import { useStore } from "../../lib/store.jsx";
 export default function CashClosingModal({ sales, payments, cashMovements = [], dateLabel, onClose, onSaveClosing }) {
   const store = useStore();
   const biz = store?.businessSettings || {};
+  const isAdmin = Boolean(store?.isAdmin);
+  const activeShift = store?.activeShift || null;
+  const closeCashShift = store?.closeCashShift;
   const [countedCash, setCountedCash] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const isBlind = !isAdmin && !savedSuccess;
 
   // Cálculos de caja y ventas
   const stats = useMemo(() => {
@@ -21,11 +26,21 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
 
     (sales || []).forEach((s) => {
       if (!s || s.status === "voided") return;
-      const tot = Number(s.total || 0);
-      if (s.method === "Efectivo") cashSales += tot;
-      else if (s.method === "Transferencia") transferSales += tot;
-      else if (s.method === "Tarjeta") cardSales += tot;
-      else if (s.method === "Fiado") creditSales += tot;
+      if (Array.isArray(s.payments) && s.payments.length > 0) {
+        s.payments.forEach((p) => {
+          const amt = Number(p.amount || 0);
+          if (p.method === "Efectivo") cashSales += amt;
+          else if (p.method === "Transferencia") transferSales += amt;
+          else if (p.method === "Tarjeta") cardSales += amt;
+          else if (p.method === "Fiado") creditSales += amt;
+        });
+      } else {
+        const tot = Number(s.total || 0);
+        if (s.method === "Efectivo") cashSales += tot;
+        else if (s.method === "Transferencia") transferSales += tot;
+        else if (s.method === "Tarjeta") cardSales += tot;
+        else if (s.method === "Fiado") creditSales += tot;
+      }
 
       (s.items || []).forEach((i) => {
         if (i.unit === "kg") totalKilos += Number(i.qty || 0);
@@ -54,7 +69,8 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
       else if (m.type === "ingreso") totalCashInflows += amt;
     });
 
-    const expectedCash = Math.round(cashSales + cashPayments + totalCashInflows - totalCashExpenses);
+    const openingCash = activeShift ? Number(activeShift.openingCash || 0) : 0;
+    const expectedCash = Math.round(openingCash + cashSales + cashPayments + totalCashInflows - totalCashExpenses);
     const totalTransfers = Math.round(transferSales + transferPayments);
     const totalCards = Math.round(cardSales + cardPayments);
     const totalLiquid = expectedCash + totalTransfers + totalCards;
@@ -62,6 +78,7 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
     const validSalesCount = (sales || []).filter((s) => s && s.status !== "voided").length;
 
     return {
+      openingCash: Math.round(openingCash),
       cashSales: Math.round(cashSales),
       transferSales: Math.round(transferSales),
       cardSales: Math.round(cardSales),
@@ -80,29 +97,47 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
       ticketCount: validSalesCount,
       avgTicket: validSalesCount > 0 ? Math.round(totalSales / validSalesCount) : 0,
     };
-  }, [sales, payments, cashMovements]);
+  }, [sales, payments, cashMovements, activeShift]);
 
-  const physicalCash = countedCash !== "" ? parseFloat(String(countedCash).trim().replace(",", ".")) || 0 : 0;
-  const cashDifference = countedCash !== "" ? Math.round(physicalCash - stats.expectedCash) : null;
+  const parsedCounted = countedCash.trim() !== "" ? Number(String(countedCash).trim().replace(",", ".")) : NaN;
+  const hasValidCount = countedCash.trim() !== "" && Number.isFinite(parsedCounted) && parsedCounted >= 0;
+  const physicalCash = hasValidCount ? Math.round(parsedCounted) : 0;
+  const cashDifference = hasValidCount ? Math.round(physicalCash - stats.expectedCash) : null;
 
   const handlePrint = async () => {
-    if (onSaveClosing && !savedSuccess) {
+    setSaveError("");
+    if (!hasValidCount) {
+      setSaveError("Ingresá el efectivo físico contado en la caja antes de guardar el Cierre Z (puede ser 0).");
+      return;
+    }
+
+    if (!savedSuccess) {
       setIsSaving(true);
       try {
-        await onSaveClosing({
-          period_label: dateLabel || fmtLongDate(),
-          expected_cash: stats.expectedCash,
-          physical_cash: physicalCash,
-          cash_difference: cashDifference || 0,
-          total_liquid: stats.totalLiquid,
-          total_sales: stats.totalSales,
-          ticket_count: stats.ticketCount,
-          total_kilos: stats.totalKilos,
-          closing_date: new Date().toISOString(),
-        });
+        if (activeShift?.id && closeCashShift) {
+          await closeCashShift({
+            shiftId: activeShift.id,
+            countedCash: physicalCash,
+            notes: `Período: ${dateLabel || fmtLongDate()}`,
+          });
+        } else if (onSaveClosing) {
+          await onSaveClosing({
+            period_label: dateLabel || fmtLongDate(),
+            expected_cash: stats.expectedCash,
+            physical_cash: physicalCash,
+            cash_difference: cashDifference ?? 0,
+            total_liquid: stats.totalLiquid,
+            total_sales: stats.totalSales,
+            ticket_count: stats.ticketCount,
+            total_kilos: stats.totalKilos,
+            closing_date: new Date().toISOString(),
+          });
+        }
         setSavedSuccess(true);
       } catch (err) {
         console.error("Error al persistir cierre de caja:", err);
+        setSaveError(err?.message || "No se pudo guardar el Cierre Z en la base de datos. Reintentá.");
+        return;
       } finally {
         setIsSaving(false);
       }
@@ -132,11 +167,18 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
               Efectivo esperado en gaveta
             </span>
             <span className="font-mono text-2xl font-black text-emerald-700 dark:text-emerald-400">
-              {money(stats.expectedCash)}
+              {isBlind ? "Arqueo ciego" : money(stats.expectedCash)}
             </span>
           </div>
 
+          {!isBlind && (
           <div className="text-xs text-zinc-600 dark:text-zinc-400 space-y-1 border-t border-zinc-100 pt-2 dark:border-zinc-800">
+            {stats.openingCash > 0 && (
+              <div className="flex justify-between">
+                <span>(+) Fondo inicial del turno:</span>
+                <span className="font-mono font-semibold">{money(stats.openingCash)}</span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span>(+) Efectivo por ventas mostrador:</span>
               <span className="font-mono font-semibold">{money(stats.cashSales)}</span>
@@ -160,6 +202,7 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
               </div>
             )}
           </div>
+          )}
 
           {/* Input de conteo físico */}
           <div className="pt-2">
@@ -174,15 +217,15 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
                 id="counted-cash"
                 className="field pl-9 font-mono text-2xl font-bold"
                 inputMode="decimal"
-                placeholder={`Ej: ${stats.expectedCash}`}
+                placeholder={isBlind ? "Ingresá el total contado" : `Ej: ${stats.expectedCash}`}
                 value={countedCash}
                 onChange={(e) => setCountedCash(e.target.value.replace(/[^\d.,]/g, ""))}
               />
             </div>
           </div>
 
-          {/* Resultado del arqueo */}
-          {cashDifference !== null && (
+          {/* Resultado del arqueo (en modo ciego se revela al guardar) */}
+          {!isBlind && cashDifference !== null && (
             <div
               className={`rounded-xl p-3 text-center transition-all ${
                 cashDifference === 0
@@ -265,13 +308,19 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
           </div>
         </div>
 
+        {saveError && (
+          <div role="alert" className="rounded-xl border border-red-400 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+            {saveError}
+          </div>
+        )}
+
         {/* Botones de acción */}
         <div className="flex gap-3 pt-2">
           <button
             type="button"
             onClick={handlePrint}
-            disabled={isSaving}
-            className="btn-primary h-14 flex-1 text-base shadow-md flex items-center justify-center gap-2"
+            disabled={isSaving || !hasValidCount}
+            className="btn-primary h-14 flex-1 text-base shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
           >
             {isSaving ? (
               <>
@@ -300,7 +349,7 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
         </div>
 
         {/* Sección térmica oculta en pantalla, visible al imprimir con @media print */}
-        <div className="hidden print:block font-mono text-xs text-black p-4 space-y-2">
+        <div id="receipt-print" className="hidden print:block font-mono text-xs text-black p-4 space-y-2">
           <div className="text-center border-b pb-2">
             <p className="text-base font-black uppercase">{biz.businessName || "Mi Carnicería"}</p>
             {biz.address && <p className="text-[10px]">{biz.address}</p>}
@@ -312,8 +361,10 @@ export default function CashClosingModal({ sales, payments, cashMovements = [], 
           <div className="space-y-1 border-b py-2">
             <div className="flex justify-between"><span>Efectivo Mostrador:</span><span>{money(stats.cashSales)}</span></div>
             {stats.cashPayments > 0 && <div className="flex justify-between"><span>Cobro Fiado Efectivo:</span><span>+{money(stats.cashPayments)}</span></div>}
+            {stats.totalCashInflows > 0 && <div className="flex justify-between"><span>Ingresos / Cambio:</span><span>+{money(stats.totalCashInflows)}</span></div>}
+            {stats.totalCashExpenses > 0 && <div className="flex justify-between"><span>Egresos / Retiros:</span><span>-{money(stats.totalCashExpenses)}</span></div>}
             <div className="flex justify-between font-bold"><span>Total Efectivo Esperado:</span><span>{money(stats.expectedCash)}</span></div>
-            {countedCash !== "" && (
+            {hasValidCount && (
               <>
                 <div className="flex justify-between"><span>Efectivo Contado:</span><span>{money(physicalCash)}</span></div>
                 <div className="flex justify-between font-bold"><span>Diferencia de Caja:</span><span>{cashDifference >= 0 ? `+${money(cashDifference)}` : money(cashDifference)}</span></div>

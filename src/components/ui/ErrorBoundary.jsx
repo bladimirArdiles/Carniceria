@@ -34,15 +34,17 @@ export default class ErrorBoundary extends React.Component {
           </p>
           <div className="mt-6 flex justify-center gap-3">
             <button
+              type="button"
               onClick={this.handleReset}
-              className="btn btn-secondary flex items-center gap-2"
+              className="btn-ghost flex items-center gap-2"
             >
               <ArrowsClockwise size={18} weight="bold" />
               Reintentar
             </button>
             <button
+              type="button"
               onClick={() => window.location.reload()}
-              className="btn btn-primary"
+              className="btn-primary"
             >
               Recargar aplicación
             </button>

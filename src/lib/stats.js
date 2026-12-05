@@ -17,10 +17,16 @@ export function summarize(sales, balances, filteredSales = null, extra = {}) {
       0
     );
 
-  // Cobrado en el período por método: el fiado no es dinero ingresado
+  // Cobrado en el período por método (soporta pagos mixtos / divididos)
   const byMethod = {};
   targetSales.forEach((s) => {
-    byMethod[s.method] = (byMethod[s.method] || 0) + Number(s.total || 0);
+    if (Array.isArray(s.payments) && s.payments.length > 0) {
+      s.payments.forEach((p) => {
+        byMethod[p.method] = (byMethod[p.method] || 0) + Number(p.amount || 0);
+      });
+    } else {
+      byMethod[s.method] = (byMethod[s.method] || 0) + Number(s.total || 0);
+    }
   });
 
   const top = {};
@@ -71,8 +77,8 @@ export function summarize(sales, balances, filteredSales = null, extra = {}) {
     0
   );
 
-  // Utilidad comercial y Ganancia Neta Real del Dueño (sin doble contabilización de mercadería)
-  const grossProfit = Math.max(0, periodTotal - periodCost);
+  // Utilidad comercial y Ganancia Neta Real del Dueño (muestra pérdidas reales sin ocultarlas con 0)
+  const grossProfit = periodTotal - periodCost;
   const netProfit =
     periodCost > 0
       ? periodTotal - periodCost - periodOperatingExpenses

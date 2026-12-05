@@ -10,42 +10,56 @@ export default function ProductForm({ product, onSave, onDelete, onClose }) {
   const [category, setCategory] = useState(product?.category || "Vaca");
   const [unit, setUnit] = useState(product?.unit || "kg");
   const [price, setPrice] = useState(product ? String(product.price) : "");
+  const [cost, setCost] = useState(product && product.cost != null ? String(product.cost) : "");
   const [minStock, setMinStock] = useState(product ? String(product.minStock) : "5");
   const [stock, setStock] = useState("0");
   const [plu, setPlu] = useState(product?.plu ? String(product.plu) : "");
   const [barcode, setBarcode] = useState(product?.barcode || "");
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   const toNum = (v) => parseFloat(String(v).replace(",", "."));
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
+    setError("");
     if (!name.trim()) return setError("Escribí el nombre del producto.");
     const p = toNum(price);
     if (!(p > 0)) return setError("Ingresá un precio mayor a $0.");
+    const c = cost.trim() === "" ? 0 : toNum(cost);
+    if (isNaN(c) || c < 0) return setError("El costo gancho no puede ser negativo.");
     const ms = toNum(minStock);
     if (isNaN(ms) || ms < 0) return setError("El stock mínimo de alerta no puede ser negativo.");
     const st = toNum(stock);
     if (isNaN(st) || st < 0) return setError("El stock inicial no puede ser negativo.");
 
     const parsedPlu = plu.trim() ? parseInt(plu.trim(), 10) : null;
-    if (plu.trim() && (isNaN(parsedPlu) || parsedPlu <= 0)) {
-      return setError("El código de balanza (PLU) debe ser un número entero mayor a 0.");
+    if (plu.trim() && (isNaN(parsedPlu) || parsedPlu <= 0 || parsedPlu > 99999)) {
+      return setError("El código de balanza (PLU) debe ser un número entre 1 y 99999.");
     }
 
     const newId = product?.id || (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uid());
 
-    onSave({
-      id: newId,
-      name: name.trim(),
-      category: category.trim() || "Otros",
-      unit,
-      price: Math.round(p),
-      minStock: ms,
-      plu: parsedPlu,
-      barcode: barcode.trim() || null,
-      ...(product ? {} : { stock: st }),
-    });
+    setSubmitting(true);
+    try {
+      await onSave({
+        id: newId,
+        name: name.trim(),
+        category: category.trim() || "Otros",
+        unit,
+        price: Math.round(p),
+        cost: Math.round(c),
+        minStock: ms,
+        plu: parsedPlu,
+        barcode: barcode.trim() || null,
+        ...(product ? {} : { stock: st }),
+      });
+    } catch (err) {
+      setError(err?.message || "No se pudo guardar el producto.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -124,13 +138,17 @@ export default function ProductForm({ product, onSave, onDelete, onClose }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
-            <label className="label" htmlFor="pf-price">Precio por {unit === "kg" ? "kg" : "unidad"}</label>
+            <label className="label" htmlFor="pf-price">Precio venta / {unit === "kg" ? "kg" : "u"}</label>
             <input id="pf-price" className="field font-mono font-bold" inputMode="numeric" placeholder="0" value={price} onChange={(e) => setPrice(e.target.value.replace(/[^\d.,]/g, ""))} />
           </div>
           <div>
-            <label className="label" htmlFor="pf-min">Alerta de stock bajo</label>
+            <label className="label" htmlFor="pf-cost">Costo gancho / {unit === "kg" ? "kg" : "u"}</label>
+            <input id="pf-cost" className="field font-mono font-bold" inputMode="numeric" placeholder="0" value={cost} onChange={(e) => setCost(e.target.value.replace(/[^\d.,]/g, ""))} />
+          </div>
+          <div>
+            <label className="label" htmlFor="pf-min">Alerta stock bajo</label>
             <input id="pf-min" className="field font-mono font-bold" inputMode="decimal" value={minStock} onChange={(e) => setMinStock(e.target.value.replace(/[^\d.,]/g, ""))} />
           </div>
         </div>
@@ -142,7 +160,7 @@ export default function ProductForm({ product, onSave, onDelete, onClose }) {
         )}
         {error && <p role="alert" className="text-sm font-bold text-red-700 dark:text-red-400">{error}</p>}
         <div className="flex gap-3">
-          {product && (
+          {product && onDelete && (
             <ConfirmButton
               className="!h-16"
               label="Eliminar producto"
@@ -157,7 +175,7 @@ export default function ProductForm({ product, onSave, onDelete, onClose }) {
               onConfirm={() => onDelete(product.id)}
             />
           )}
-          <button type="submit" className="btn-primary h-16 flex-1 text-lg"><Check size={24} weight="bold" />Guardar</button>
+          <button type="submit" disabled={submitting} className="btn-primary h-16 flex-1 text-lg disabled:opacity-50"><Check size={24} weight="bold" />{submitting ? "Guardando..." : "Guardar"}</button>
         </div>
       </form>
     </Modal>

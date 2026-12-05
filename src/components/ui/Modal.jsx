@@ -3,7 +3,11 @@ import { X } from "@phosphor-icons/react";
 
 export default function Modal({ title, onClose, children, size = "md" }) {
   useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && onClose();
+    const onKey = (e) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        onClose();
+      }
+    };
     window.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -12,6 +16,8 @@ export default function Modal({ title, onClose, children, size = "md" }) {
       document.body.style.overflow = prev;
     };
   }, [onClose]);
+
+  const sizeClass = size === "sm" ? "md:max-w-sm" : size === "lg" ? "md:max-w-2xl" : "md:max-w-lg";
 
   return (
     <div
@@ -24,7 +30,7 @@ export default function Modal({ title, onClose, children, size = "md" }) {
         aria-label={title}
         className={
           "max-h-[94dvh] w-full overflow-y-auto rounded-t-2xl border border-zinc-200 bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] dark:border-zinc-800 dark:bg-zinc-900 md:rounded-2xl " +
-          (size === "sm" ? "md:max-w-sm" : "md:max-w-lg")
+          sizeClass
         }
       >
         <div className="mb-5 flex items-center justify-between gap-3">

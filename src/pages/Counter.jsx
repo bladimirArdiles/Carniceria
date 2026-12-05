@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { ArrowUpRight, Barcode, Keyboard, MagnifyingGlass, Receipt, X } from "@phosphor-icons/react";
+import { ArrowUpRight, Barcode, ClockCounterClockwise, Keyboard, LockKeyOpen, MagnifyingGlass, Receipt, X } from "@phosphor-icons/react";
 import { useStore } from "../lib/store.jsx";
 import { authService } from "../lib/authService.js";
 import { DEFAULT_CATEGORIES, lineTotal, money, num } from "../lib/format.js";
@@ -25,7 +25,21 @@ export const getProductCategory = (p) => {
 };
 
 export default function Counter({ currentUser } = {}) {
-  const { products, customers, balances, sales, businessSettings, completeSale, addCashMovement, notify } = useStore();
+  const {
+    products,
+    customers,
+    balances,
+    sales,
+    businessSettings,
+    heldTickets,
+    activeShift,
+    openCashShift,
+    parkTicket,
+    removeHeldTicket,
+    completeSale,
+    addCashMovement,
+    notify,
+  } = useStore();
   const isAdmin = authService.hasPermission(currentUser, "admin");
   const [lines, setLines] = useState([]);
   const [query, setQuery] = useState("");
@@ -37,6 +51,9 @@ export default function Counter({ currentUser } = {}) {
   const [isProcessingSale, setIsProcessingSale] = useState(false);
   const [showCashMovementModal, setShowCashMovementModal] = useState(false);
   const [showScaleSimulator, setShowScaleSimulator] = useState(false);
+  const [showOpenShiftModal, setShowOpenShiftModal] = useState(false);
+  const [openingCashInput, setOpeningCashInput] = useState("0");
+  const [openingShiftBusy, setOpeningShiftBusy] = useState(false);
 
   // Estados de Fase 3: Atajos de teclado y experiencia mobile
   const searchInputRef = useRef(null);
@@ -74,7 +91,9 @@ export default function Counter({ currentUser } = {}) {
     const q = query.trim().toLowerCase();
     return [...products]
       .filter((p) => {
-        if (q && !p.name.toLowerCase().includes(q)) return false;
+        if (q) {
+          return p.name.toLowerCase().includes(q) || String(p.plu || "").includes(q) || String(p.barcode || "").includes(q);
+        }
         if (selectedCategory === "⭐ Frecuentes") {
           return frequentProductIds.has(p.id);
         }
@@ -85,26 +104,41 @@ export default function Counter({ currentUser } = {}) {
         return true;
       })
       .sort((a, b) => {
-        if (selectedCategory === "⭐ Frecuentes") return 0;
+        if (!q && selectedCategory === "⭐ Frecuentes") return 0;
         return a.name.localeCompare(b.name, "es");
       });
   }, [products, query, selectedCategory, frequentProductIds]);
 
-  const setQty = (product, qty, replace, exactTotal) => {
+  const setQty = useCallback((product, qty, replace, exactTotal) => {
+    const availableStock = Math.round(Number(product?.stock || 0) * 1000) / 1000;
+    if (availableStock <= 0) {
+      notify(`Sin stock disponible para ${product?.name || "este corte"}.`);
+      return false;
+    }
+
+    const cur = lines.find((l) => l.productId === product.id);
+    const finalQty = cur && !replace ? Math.round((cur.qty + qty) * 1000) / 1000 : qty;
+
+    if (finalQty > availableStock) {
+      notify(`Stock insuficiente para ${product.name} (disponible: ${num(availableStock)} ${product.unit}).`);
+      return false;
+    }
+
+    const finalTotal = typeof exactTotal === "number" && exactTotal > 0
+      ? (cur && !replace ? Math.round((cur.total || 0) + exactTotal) : Math.round(exactTotal))
+      : lineTotal(finalQty, product.price);
+
+    const line = { productId: product.id, name: product.name, unit: product.unit, price: product.price, qty: finalQty, total: finalTotal };
     setLines((prev) => {
-      const cur = prev.find((l) => l.productId === product.id);
-      const finalQty = cur && !replace ? Math.round((cur.qty + qty) * 1000) / 1000 : qty;
-      const finalTotal = typeof exactTotal === "number" && exactTotal > 0
-        ? exactTotal
-        : lineTotal(finalQty, product.price);
-      const line = { productId: product.id, name: product.name, unit: product.unit, price: product.price, qty: finalQty, total: finalTotal };
-      return cur ? prev.map((l) => (l.productId === product.id ? line : l)) : [...prev, line];
+      const exists = prev.some((l) => l.productId === product.id);
+      return exists ? prev.map((l) => (l.productId === product.id ? line : l)) : [...prev, line];
     });
-  };
+    return true;
+  }, [lines, notify]);
 
   const onConfirm = (qty, exactTotal) => {
-    setQty(dialog.product, qty, dialog.replace, exactTotal);
-    setDialog(null);
+    const added = setQty(dialog.product, qty, dialog.replace, exactTotal);
+    if (added) setDialog(null);
   };
 
   // Procesador central de lecturas de código de barras y balanza
@@ -120,28 +154,96 @@ export default function Counter({ currentUser } = {}) {
         return;
       }
 
-      // Éxito: agregar la línea automáticamente al ticket
+      // Éxito: validar stock y agregar la línea automáticamente al ticket
+      const added = setQty(res.product, res.qty, false, res.total);
+      if (!added) {
+        playScannerBeep("error");
+        return;
+      }
       playScannerBeep("success");
-      setQty(res.product, res.qty, false, res.total);
       notify(`🥩 Agregado: ${res.message}`);
     } catch (err) {
       console.error("Error al procesar lectura de escáner en mostrador:", err);
       playScannerBeep("error");
       notify("Error al leer código de barras de balanza");
     }
-  }, [products, businessSettings?.scaleMode, businessSettings?.scalePrefix, notify]);
+  }, [products, businessSettings?.scaleMode, businessSettings?.scalePrefix, setQty, notify]);
 
   // Hook pasivo de captura ultrarrápida de escáner USB/Bluetooth
   useBarcodeScanner(handleBarcodeScan, {
     enabled: !dialog && !completedSale && !showShortcutsModal && !showScaleSimulator && !showCashMovementModal,
   });
 
-  const charge = async ({ tendered, change, overrideCreditLimit = false } = {}) => {
+  const handleParkCurrentTicket = () => {
+    if (lines.length === 0) return;
+    const cust = customers.find((c) => c.id === customerId);
+    const label = cust ? `${cust.name} (${lines.length})` : `Espera (${lines.length} ${lines.length === 1 ? "corte" : "cortes"})`;
+    parkTicket({ lines, customerId, method, label });
+    setLines([]);
+    setCustomerId("");
+    setMethod("Efectivo");
+    setIsMobileTicketOpen(false);
+  };
+
+  const handleResumeHeldTicket = (held) => {
+    // Re-validar stock actual al restaurar el ticket pausado
+    const prodMap = new Map(products.map((p) => [p.id, p]));
+    const validLines = [];
+    let dropped = 0;
+    for (const l of held.lines || []) {
+      const p = prodMap.get(l.productId);
+      const avail = Math.round(Number(p?.stock || 0) * 1000) / 1000;
+      if (!p || avail <= 0 || l.qty > avail) {
+        dropped++;
+        continue;
+      }
+      validLines.push({ ...l, price: p.price });
+    }
+
+    if (lines.length > 0) {
+      handleParkCurrentTicket();
+    }
+    removeHeldTicket(held.id);
+    setLines(validLines);
+    setCustomerId(held.customerId || "");
+    setMethod(held.method || "Efectivo");
+    if (dropped > 0) {
+      notify(`Ticket restaurado (${dropped} corte(s) omitido(s) por falta de stock actual).`);
+    } else {
+      notify(`Ticket restaurado: ${held.label}`);
+    }
+  };
+
+  const handleOpenShiftSubmit = async (e) => {
+    e.preventDefault();
+    if (openingShiftBusy) return;
+    setOpeningShiftBusy(true);
+    try {
+      const val = Math.max(0, Math.round(parseFloat(String(openingCashInput).replace(",", ".")) || 0));
+      await openCashShift({ openingCash: val });
+      setShowOpenShiftModal(false);
+      setOpeningCashInput("0");
+    } catch (err) {
+      notify(err?.message || "No se pudo abrir el turno de caja.");
+    } finally {
+      setOpeningShiftBusy(false);
+    }
+  };
+
+  const charge = async ({
+    tendered,
+    change,
+    overrideCreditLimit = false,
+    payments = null,
+    discountAmount = 0,
+    surchargeAmount = 0,
+  } = {}) => {
     if (isProcessingSale || lines.length === 0) return;
     setIsProcessingSale(true);
 
     try {
-      const total = lines.reduce((s, l) => s + l.total, 0);
+      const subtotal = lines.reduce((s, l) => s + l.total, 0);
+      const total = Math.max(1, Math.round(subtotal - Number(discountAmount || 0) + Number(surchargeAmount || 0)));
       const tVal = typeof tendered === "number" ? tendered : total;
       const cVal = typeof change === "number" ? change : Math.max(0, tVal - total);
 
@@ -153,15 +255,20 @@ export default function Counter({ currentUser } = {}) {
         tendered: tVal,
         change: cVal,
         overrideCreditLimit: isAdmin ? Boolean(overrideCreditLimit) : false,
+        payments,
+        discountAmount,
+        surchargeAmount,
       });
 
       // 2. Resolver datos del cliente y saldo proyectado
       const customer = customers.find((c) => c.id === customerId);
       const curDebt = customerId ? (balances[customerId] || 0) : 0;
-      const saleAmount = sale?.total || total;
-      const newBalance = customerId
-        ? curDebt + (method === "Fiado" ? saleAmount : 0)
+      const fiadoPortion = Array.isArray(payments) && payments.length > 0
+        ? payments.filter((p) => p.method === "Fiado").reduce((s, p) => s + Number(p.amount || 0), 0)
+        : method === "Fiado"
+        ? (sale?.total || total)
         : 0;
+      const newBalance = customerId ? curDebt + fiadoPortion : 0;
 
       // 3. Mostrar modal de comprobante con el objeto de venta resuelto
       setCompletedSale({
@@ -179,7 +286,7 @@ export default function Counter({ currentUser } = {}) {
       setIsMobileTicketOpen(false);
     } catch (err) {
       console.error("Error al procesar la venta en mostrador:", err);
-      // Las líneas quedan intactas en el ticket para que el cajero no pierda los cortes pesados
+      throw err;
     } finally {
       setIsProcessingSale(false);
     }
@@ -239,6 +346,54 @@ export default function Counter({ currentUser } = {}) {
   return (
     <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_26rem]">
       <section aria-label="Productos" className="space-y-4">
+        {/* Barra de estado de turno y tickets en espera */}
+        <div className="flex flex-wrap items-center gap-2">
+          {activeShift ? (
+            <span className="inline-flex items-center gap-1.5 rounded-2xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-300">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              Turno abierto · Fondo inicial {money(activeShift.openingCash || 0)}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowOpenShiftModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-2xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100 active:scale-95 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-300"
+            >
+              <LockKeyOpen size={15} weight="bold" />
+              Abrir turno de caja (fondo inicial)
+            </button>
+          )}
+
+          {Array.isArray(heldTickets) && heldTickets.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {heldTickets.map((ht) => (
+                <div
+                  key={ht.id}
+                  className="inline-flex items-center overflow-hidden rounded-2xl border border-accent-400/60 bg-accent-50 text-xs font-bold text-zinc-900 dark:border-accent-700/50 dark:bg-accent-950/30 dark:text-zinc-100"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleResumeHeldTicket(ht)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 hover:bg-accent-400/20"
+                    title="Retomar este ticket en espera"
+                  >
+                    <ClockCounterClockwise size={14} weight="bold" className="text-accent-700 dark:text-accent-400" />
+                    <span>{ht.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Descartar ${ht.label}`}
+                    onClick={() => removeHeldTicket(ht.id)}
+                    className="border-l border-accent-300/60 px-2 py-1.5 text-zinc-500 hover:bg-red-100 hover:text-red-700 dark:border-accent-800/50 dark:hover:bg-red-950/40"
+                  >
+                    <X size={13} weight="bold" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Buscador de producto y botón de atajos */}
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
@@ -267,15 +422,17 @@ export default function Counter({ currentUser } = {}) {
               </button>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => setShowScaleSimulator(true)}
-            className="flex h-12 shrink-0 items-center gap-1.5 rounded-2xl border border-amber-300 bg-amber-500/10 px-3.5 text-xs font-bold text-amber-700 transition hover:bg-amber-500/20 active:scale-95 dark:border-amber-700/50 dark:bg-amber-950/30 dark:text-amber-300"
-            title="Abrir simulador y probador de códigos de balanza EAN-13"
-          >
-            <Barcode size={18} weight="bold" />
-            <span className="hidden sm:inline">Balanza</span>
-          </button>
+          {import.meta.env.DEV && (
+            <button
+              type="button"
+              onClick={() => setShowScaleSimulator(true)}
+              className="flex h-12 shrink-0 items-center gap-1.5 rounded-2xl border border-amber-300 bg-amber-500/10 px-3.5 text-xs font-bold text-amber-700 transition hover:bg-amber-500/20 active:scale-95 dark:border-amber-700/50 dark:bg-amber-950/30 dark:text-amber-300"
+              title="Abrir simulador y probador de códigos de balanza EAN-13 (solo desarrollo)"
+            >
+              <Barcode size={18} weight="bold" />
+              <span className="hidden sm:inline">Balanza (Dev)</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowCashMovementModal(true)}
@@ -328,12 +485,30 @@ export default function Counter({ currentUser } = {}) {
           <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
             {shown.map((p) => {
               const tone = stockTone(p);
+              const isOutOfStock = Number(p.stock || 0) <= 0;
               const inTicket = lines.find((l) => l.productId === p.id);
               const catName = getProductCategory(p);
               return (
-                <button key={p.id} type="button" onClick={() => setDialog({ product: p })}
-                  className={"flex min-h-32 flex-col justify-between gap-3 rounded-2xl border-2 p-4 text-left transition active:scale-[0.97] " +
-                    (inTicket ? "border-accent-500 bg-accent-400/15" : "border-zinc-200 bg-white hover:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-600")}>
+                <button
+                  key={p.id}
+                  type="button"
+                  disabled={isOutOfStock}
+                  onClick={() => {
+                    if (isOutOfStock) {
+                      notify(`Sin stock disponible para ${p.name}.`);
+                      return;
+                    }
+                    setDialog({ product: p });
+                  }}
+                  className={
+                    "flex min-h-32 flex-col justify-between gap-3 rounded-2xl border-2 p-4 text-left transition " +
+                    (isOutOfStock
+                      ? "cursor-not-allowed border-zinc-200 bg-zinc-100/70 opacity-60 dark:border-zinc-800 dark:bg-zinc-900/50"
+                      : inTicket
+                      ? "border-accent-500 bg-accent-400/15 active:scale-[0.97]"
+                      : "border-zinc-200 bg-white hover:border-zinc-400 active:scale-[0.97] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-600")
+                  }
+                >
                   <div>
                     <div className="mb-1 flex items-center gap-1.5">
                       <span className="rounded-md bg-zinc-100 px-2 py-0.5 text-xs font-bold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
@@ -384,7 +559,9 @@ export default function Counter({ currentUser } = {}) {
           }
           onRemove={(id) => setLines((p) => p.filter((l) => l.productId !== id))}
           onClear={() => setLines([])}
+          onPark={handleParkCurrentTicket}
           onCharge={charge}
+          businessSettings={businessSettings}
           isProcessing={isProcessingSale}
           canOverrideCredit={isAdmin}
         />
@@ -528,7 +705,15 @@ export default function Counter({ currentUser } = {}) {
         </Modal>
       )}
 
-      {dialog && <QtyDialog product={dialog.product} initial={dialog.initial} onConfirm={onConfirm} onClose={() => setDialog(null)} />}
+      {dialog && (
+        <QtyDialog
+          product={dialog.product}
+          initial={dialog.initial}
+          alreadyInTicket={dialog.replace ? 0 : (lines.find((l) => l.productId === dialog.product.id)?.qty || 0)}
+          onConfirm={onConfirm}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {completedSale && <ReceiptModal sale={completedSale} onClose={() => setCompletedSale(null)} />}
       {showCashMovementModal && (
         <CashMovementModal
@@ -536,7 +721,36 @@ export default function Counter({ currentUser } = {}) {
           onSave={addCashMovement}
         />
       )}
-      {showScaleSimulator && (
+      {showOpenShiftModal && (
+        <Modal title="Abrir Turno de Caja" onClose={() => setShowOpenShiftModal(false)} size="sm">
+          <form onSubmit={handleOpenShiftSubmit} className="space-y-4">
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Ingresá el efectivo de cambio inicial con el que arrancás la caja de este turno.
+            </p>
+            <div>
+              <label className="label" htmlFor="opening-cash-input">Fondo inicial en gaveta ($)</label>
+              <input
+                id="opening-cash-input"
+                className="field font-mono text-2xl font-bold"
+                inputMode="decimal"
+                placeholder="0"
+                value={openingCashInput}
+                onChange={(e) => setOpeningCashInput(e.target.value.replace(/[^\d.,]/g, ""))}
+                autoFocus
+              />
+            </div>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setShowOpenShiftModal(false)} className="btn-ghost flex-1 font-bold">
+                Cancelar
+              </button>
+              <button type="submit" disabled={openingShiftBusy} className="btn-primary flex-1 font-bold disabled:opacity-50">
+                {openingShiftBusy ? "Abriendo..." : "Abrir turno"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {import.meta.env.DEV && showScaleSimulator && (
         <ScaleSimulatorModal
           products={products}
           onSimulateScan={handleBarcodeScan}

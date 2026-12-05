@@ -15,7 +15,7 @@ const TYPE_CONFIG = {
 };
 
 export default function Stock() {
-  const { products, movements, addMovement, saveProduct, deleteProduct, bulkUpdatePrices, notify } = useStore();
+  const { products, movements, isAdmin, addMovement, saveProduct, deleteProduct, bulkUpdatePrices, notify } = useStore();
   const [query, setQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("Todas");
   const [movement, setMovement] = useState(null); // { productId?, type? }
@@ -100,15 +100,17 @@ export default function Stock() {
           <Truck size={22} weight="bold" />
           Ingresar stock / merma
         </button>
-        <button
-          type="button"
-          className="flex h-16 items-center justify-center gap-2 rounded-2xl border-2 border-accent-500/40 bg-accent-50/50 px-3 text-base font-bold text-zinc-950 transition hover:border-accent-500 hover:bg-accent-100/60 active:scale-95 dark:border-accent-500/30 dark:bg-accent-950/20 dark:text-zinc-50 dark:hover:bg-accent-950/40 shadow-sm"
-          onClick={() => setBulkModalOpen(true)}
-          disabled={!products.length}
-        >
-          <TrendUp size={22} weight="bold" className="text-accent-600 dark:text-accent-400" />
-          Ajuste masivo de precios
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            className="flex h-16 items-center justify-center gap-2 rounded-2xl border-2 border-accent-500/40 bg-accent-50/50 px-3 text-base font-bold text-zinc-950 transition hover:border-accent-500 hover:bg-accent-100/60 active:scale-95 dark:border-accent-500/30 dark:bg-accent-950/20 dark:text-zinc-50 dark:hover:bg-accent-950/40 shadow-sm"
+            onClick={() => setBulkModalOpen(true)}
+            disabled={!products.length}
+          >
+            <TrendUp size={22} weight="bold" className="text-accent-600 dark:text-accent-400" />
+            Ajuste masivo de precios
+          </button>
+        )}
         <button
           type="button"
           className="btn-ghost h-16 text-base font-bold"
@@ -292,8 +294,8 @@ export default function Stock() {
           productId={movement.productId}
           type={movement.type}
           onClose={() => setMovement(null)}
-          onSave={(m) => {
-            addMovement(m);
+          onSave={async (m) => {
+            await addMovement(m);
             setMovement(null);
             notify("Movimiento de stock registrado");
           }}
@@ -304,16 +306,16 @@ export default function Stock() {
         <ProductForm
           product={editing === "new" ? null : editing}
           onClose={() => setEditing(null)}
-          onSave={(p) => {
-            saveProduct(p);
+          onSave={async (p) => {
+            await saveProduct(p);
             setEditing(null);
             notify("Corte guardado correctamente");
           }}
-          onDelete={(id) => {
-            deleteProduct(id);
+          onDelete={isAdmin ? async (id) => {
+            await deleteProduct(id);
             setEditing(null);
             notify("Corte eliminado");
-          }}
+          } : undefined}
         />
       )}
 

@@ -61,7 +61,7 @@ export function useStored(key, initial) {
  * Hook de almacenamiento asíncrono en IndexedDB (sandbox seguro del navegador)
  * para operar como réplica offline/local sin contaminar localStorage.
  */
-export function useIndexedCollection(key, initialValue) {
+export function useIndexedCollection(key, initialValue, { immediate = false } = {}) {
   const [value, setValueState] = useState(initialValue);
   const [isLoaded, setIsLoaded] = useState(false);
   const hasExternalWriteRef = useRef(false);
@@ -69,19 +69,34 @@ export function useIndexedCollection(key, initialValue) {
 
   const setValue = useRef((next) => {
     hasExternalWriteRef.current = true;
-    setValueState(next);
+    setValueState((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      if (immediate) {
+        idbSet(key, resolved);
+      }
+      return resolved;
+    });
   }).current;
 
   // Carga asíncrona exclusiva desde IndexedDB al montar
-  // Si Supabase o una mutación del usuario ya escribió datos frescos, NO sobrescribirlos con caché vieja.
+  // Si hubo escrituras antes de hidratar, en sync_outbox fusionamos para no perder ítems previos.
   useEffect(() => {
     let isMounted = true;
     async function loadFromIndexedDB() {
       try {
         const stored = await idbGet(key, initialValue);
         if (isMounted) {
-          if (!hasExternalWriteRef.current && stored !== undefined && stored !== null) {
-            setValueState(stored);
+          if (stored !== undefined && stored !== null) {
+            if (!hasExternalWriteRef.current) {
+              setValueState(stored);
+            } else if (key === "sync_outbox" && Array.isArray(stored) && stored.length > 0) {
+              setValueState((prev) => {
+                const existingIds = new Set((prev || []).map((i) => i.id));
+                const merged = [...stored.filter((i) => !existingIds.has(i.id)), ...(prev || [])];
+                idbSet(key, merged);
+                return merged;
+              });
+            }
           }
           setIsLoaded(true);
         }
@@ -96,9 +111,14 @@ export function useIndexedCollection(key, initialValue) {
     };
   }, [key]);
 
-  // Persistencia diferida hacia IndexedDB tras modificaciones
+  // Persistencia hacia IndexedDB tras modificaciones (inmediata para outbox, diferida para catálogos)
   useEffect(() => {
     if (!isLoaded) return;
+
+    if (immediate) {
+      idbSet(key, value);
+      return;
+    }
 
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
@@ -111,7 +131,7 @@ export function useIndexedCollection(key, initialValue) {
     return () => {
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     };
-  }, [key, value, isLoaded]);
+  }, [key, value, isLoaded, immediate]);
 
   return [value, setValue, isLoaded];
 }

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Bank, Check, CheckCircle, Money, WarningCircle } from "@phosphor-icons/react";
+import { Bank, Check, CheckCircle, CreditCard, Money, WarningCircle } from "@phosphor-icons/react";
 import Modal from "../ui/Modal.jsx";
 import Segmented from "../ui/Segmented.jsx";
 import { money } from "../../lib/format.js";
@@ -35,11 +35,14 @@ export default function PaymentForm({ customer, balance, onSave, onClose }) {
   const submit = async (e) => {
     if (e) e.preventDefault();
     if (submitting) return;
+    setError("");
     if (!(value > 0)) return setError("Ingresá un monto mayor a 0.");
     if (value > balance) return setError(`El pago supera la deuda (${money(balance)}).`);
     setSubmitting(true);
     try {
       await onSave({ customerId: customer.id, amount: Math.round(value), method });
+    } catch (err) {
+      setError(err?.message || "No se pudo registrar el cobro.");
     } finally {
       setSubmitting(false);
     }
@@ -73,8 +76,15 @@ export default function PaymentForm({ customer, balance, onSave, onClose }) {
               placeholder="0"
               value={amount}
               onChange={(e) => {
+                const raw = e.target.value.replace(/[^\d.,]/g, "");
+                const parsed = parseFloat(raw.replace(",", "."));
+                if (!isNaN(parsed) && parsed > balance) {
+                  setAmount(String(Math.round(balance)));
+                  setError(`No podés ingresar más de lo que debe el cliente (${money(balance)}).`);
+                  return;
+                }
                 setError("");
-                setAmount(e.target.value.replace(/[^\d.,]/g, ""));
+                setAmount(raw);
               }}
               autoFocus
             />
@@ -138,6 +148,7 @@ export default function PaymentForm({ customer, balance, onSave, onClose }) {
           options={[
             { value: "Efectivo", label: "Efectivo", icon: Money },
             { value: "Transferencia", label: "Transfer.", icon: Bank },
+            { value: "Tarjeta", label: "Tarjeta", icon: CreditCard },
           ]}
         />
 
@@ -148,9 +159,9 @@ export default function PaymentForm({ customer, balance, onSave, onClose }) {
           </div>
         )}
 
-        <button type="submit" className="btn-primary h-16 w-full text-lg shadow-md" disabled={value <= 0}>
+        <button type="submit" className="btn-primary h-16 w-full text-lg shadow-md disabled:opacity-50" disabled={submitting || value <= 0 || value > balance}>
           <Check size={24} weight="bold" />
-          Registrar cobro {value > 0 && money(Math.min(value, balance))}
+          {submitting ? "Registrando..." : <>Registrar cobro {value > 0 && money(Math.min(value, balance))}</>}
         </button>
       </form>
     </Modal>

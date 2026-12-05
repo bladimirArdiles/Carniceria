@@ -10,7 +10,14 @@ export default function ReceiptModal({ sale, onClose }) {
   const bizFooter = biz.receiptFooter || "Comprobante interno no válido como factura. ¡Gracias por su compra!";
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (e.key === "Escape" || e.key === "Enter") {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === "Enter") {
+        const tag = e.target?.tagName;
+        if (tag === "BUTTON" || tag === "A" || tag === "INPUT" || tag === "TEXTAREA") return;
         e.preventDefault();
         onClose();
       }
@@ -34,6 +41,10 @@ export default function ReceiptModal({ sale, onClose }) {
       .map((i) => `• ${i.name} (${qtyText(i.qty, i.unit)}): ${money(i.total)}`)
       .join("\n");
 
+    const paymentDetail = Array.isArray(sale.payments) && sale.payments.length > 0
+      ? sale.payments.map((p) => `${p.method}: ${money(p.amount)}`).join(" + ")
+      : sale.method;
+
     const text =
       `🥩 *${bizName.toUpperCase()} - COMPROBANTE INTERNO*\n` +
       `_(Documento no válido como factura)_\n` +
@@ -43,19 +54,26 @@ export default function ReceiptModal({ sale, onClose }) {
       `--------------------------------\n` +
       `${linesText}\n` +
       `--------------------------------\n` +
+      (sale.discountAmount > 0 ? `🏷️ Descuento: -${money(sale.discountAmount)}\n` : "") +
+      (sale.surchargeAmount > 0 ? `📈 Recargo: +${money(sale.surchargeAmount)}\n` : "") +
       `💰 *TOTAL: ${money(sale.total)}*\n` +
-      `💳 Pago: ${sale.method}` +
+      `💳 Pago: ${paymentDetail}` +
       (isCash && sale.tendered > sale.total ? ` (Pagó con ${money(sale.tendered)} - Vuelto: ${money(sale.change)})` : "") +
-      (isFiado && sale.newBalance ? `\n⚠️ Saldo pendiente total: ${money(sale.newBalance)}` : "") +
+      (sale.newBalance > 0 ? `\n⚠️ Saldo pendiente total: ${money(sale.newBalance)}` : "") +
       (biz.paymentAlias ? `\n🏦 Alias para transferencias: *${biz.paymentAlias}*` : "") +
       `\n\n${bizFooter}`;
 
-    const phone = sale.customer?.phone ? sale.customer.phone.replace(/[^\d]/g, "") : "";
+    const rawDigits = sale.customer?.phone ? sale.customer.phone.replace(/[^\d]/g, "") : "";
+    const phone = rawDigits
+      ? rawDigits.startsWith("54")
+        ? rawDigits
+        : `549${rawDigits.replace(/^0+/, "")}`
+      : "";
     const url = phone
       ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}`
       : `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
 
-    window.open(url, "_blank");
+    window.open(url, "_blank", "noopener,noreferrer");
   };
 
   return (

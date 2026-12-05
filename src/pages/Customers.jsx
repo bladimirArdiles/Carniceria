@@ -100,20 +100,22 @@ function Detail({ customer, balance, sales, payments, businessSettings, onBack, 
             <HandCoins size={24} weight="bold" />
             Registrar pago
           </button>
-          <ConfirmButton
-            className="!h-16"
-            label="Eliminar cliente"
-            confirmTitle={`¿Eliminar al cliente "${customer.name}"?`}
-            confirmMessage="Esta acción dará de baja la ficha del cliente en el sistema."
-            consequences={[
-              "Perderás el acceso a su ficha y a su historial de compras y pagos en la sección Clientes.",
-              "Su nombre dejará de mostrarse en las ventas del día, mes y año en Reportes (figurará como Mostrador).",
-              "No podrás volver a asignarle ventas a fiado a menos que lo registres nuevamente desde cero.",
-            ]}
-            confirmActionText="Sí, eliminar cliente"
-            disabled={balance > 0}
-            onConfirm={onDelete}
-          />
+          {onDelete && (
+            <ConfirmButton
+              className="!h-16"
+              label="Eliminar cliente"
+              confirmTitle={`¿Eliminar al cliente "${customer.name}"?`}
+              confirmMessage="Esta acción dará de baja la ficha del cliente en el sistema."
+              consequences={[
+                "Perderás el acceso a su ficha y a su historial de compras y pagos en la sección Clientes.",
+                "Su nombre dejará de mostrarse en las ventas del día, mes y año en Reportes (figurará como Mostrador).",
+                "No podrás volver a asignarle ventas a fiado a menos que lo registres nuevamente desde cero.",
+              ]}
+              confirmActionText="Sí, eliminar cliente"
+              disabled={balance > 0}
+              onConfirm={onDelete}
+            />
+          )}
         </div>
 
         {/* Botón directo de recordatorio por WhatsApp */}
@@ -170,7 +172,7 @@ function Detail({ customer, balance, sales, payments, businessSettings, onBack, 
 }
 
 export default function Customers() {
-  const { customers, balances, sales, payments, businessSettings, saveCustomer, deleteCustomer, addPayment, notify } = useStore();
+  const { customers, balances, sales, payments, businessSettings, isAdmin, saveCustomer, deleteCustomer, addPayment, notify } = useStore();
   const [query, setQuery] = useState("");
   const [filterTab, setFilterTab] = useState("all"); // "all" | "debt" | "clean"
   const [selectedId, setSelectedId] = useState(null);
@@ -378,11 +380,11 @@ export default function Customers() {
             onBack={() => setSelectedId(null)}
             onEdit={() => setForm(selected)}
             onPay={() => setPayingCustomer(selected)}
-            onDelete={() => {
-              deleteCustomer(selected.id);
+            onDelete={isAdmin ? async () => {
+              await deleteCustomer(selected.id);
               setSelectedId(null);
               notify("Cliente eliminado");
-            }}
+            } : undefined}
           />
         ) : (
           <EmptyState
@@ -396,9 +398,10 @@ export default function Customers() {
       {form && (
         <CustomerForm
           customer={form === "new" ? null : form}
+          existingCustomers={customers}
           onClose={() => setForm(null)}
-          onSave={(c) => {
-            saveCustomer(c);
+          onSave={async (c) => {
+            await saveCustomer(c);
             setForm(null);
             setSelectedId(c.id);
             notify("Cliente guardado");
@@ -411,8 +414,8 @@ export default function Customers() {
           customer={payingCustomer}
           balance={balances[payingCustomer.id] || 0}
           onClose={() => setPayingCustomer(null)}
-          onSave={(p) => {
-            addPayment(p);
+          onSave={async (p) => {
+            await addPayment(p);
             setPayingCustomer(null);
             notify(`Pago registrado: ${money(p.amount)}`);
           }}

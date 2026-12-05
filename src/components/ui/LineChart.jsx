@@ -21,22 +21,34 @@ export default function LineChart({ points, formatValue, formatTick = String, fo
   const [active, setActive] = useState(null);
   const ref = useRef(null);
 
+  const safePoints = Array.isArray(points) ? points : [];
+
   const geo = useMemo(() => {
-    if (!points || points.length === 0) return { ticks: [0], y: () => H / 2, coords: [], line: "" };
-    const vals = points.map((p) => p.value);
+    if (safePoints.length === 0) return { ticks: [0], y: () => H / 2, coords: [], line: "" };
+    const vals = safePoints.map((p) => p.value);
     const ticks = niceTicks(Math.min(...vals), Math.max(...vals));
     const yMin = ticks[0];
     const yMax = ticks[ticks.length - 1];
-    const x = (i) => P.l + (points.length <= 1 ? (W - P.l - P.r) / 2 : (i / (points.length - 1)) * (W - P.l - P.r));
+    const x = (i) => P.l + (safePoints.length <= 1 ? (W - P.l - P.r) / 2 : (i / (safePoints.length - 1)) * (W - P.l - P.r));
     const y = (v) => P.t + (1 - (v - yMin) / (yMax - yMin || 1)) * (H - P.t - P.b);
-    const coords = points.map((p, i) => [x(i), y(p.value)]);
+    const coords = safePoints.map((p, i) => [x(i), y(p.value)]);
     return { ticks, y, coords, line: coords.map((c, i) => (i ? "L" : "M") + c[0] + " " + c[1]).join(" ") };
-  }, [points]);
+  }, [safePoints]);
 
-  const idx = active ?? (points && points.length > 0 ? points.length - 1 : 0);
-  const sel = points && points.length > 0 ? points[idx] : { date: "", value: 0 };
+  if (safePoints.length === 0 || geo.coords.length === 0) {
+    return (
+      <div className="flex h-44 items-center justify-center rounded-2xl border border-dashed border-zinc-200 text-sm font-semibold text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+        Sin datos para graficar en este período.
+      </div>
+    );
+  }
+
+  const rawIdx = active ?? safePoints.length - 1;
+  const idx = Math.max(0, Math.min(rawIdx, safePoints.length - 1));
+  const sel = safePoints[idx] || { date: "", value: 0 };
 
   const onMove = (e) => {
+    if (!ref.current || geo.coords.length === 0) return;
     const rect = ref.current.getBoundingClientRect();
     const px = ((e.clientX - rect.left) / rect.width) * W;
     let best = 0;
@@ -46,7 +58,7 @@ export default function LineChart({ points, formatValue, formatTick = String, fo
     setActive(best);
   };
 
-  const step = Math.max(1, Math.ceil(points.length / 5));
+  const step = Math.max(1, Math.ceil(safePoints.length / 5));
 
   return (
     <div>

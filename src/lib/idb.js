@@ -135,8 +135,19 @@ export async function idbSet(key, value) {
         const store = tx.objectStore(STORE_NAME);
         store.put(value, key);
         tx.oncomplete = () => resolve(true);
-        tx.onerror = () => resolve(false);
-      } catch {
+        tx.onerror = (ev) => {
+          const errName = ev?.target?.error?.name || tx.error?.name || "";
+          memoryFallback.set(key, value);
+          if (errName === "QuotaExceededError" && typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("ca:storage-full", { detail: { key } }));
+          }
+          resolve(false);
+        };
+      } catch (err) {
+        memoryFallback.set(key, value);
+        if (err?.name === "QuotaExceededError" && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("ca:storage-full", { detail: { key } }));
+        }
         resolve(false);
       }
     });

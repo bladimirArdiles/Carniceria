@@ -36,6 +36,8 @@ export default function SettingsModal({ currentUser, onClose }) {
       "Comprobante interno no válido como factura. ¡Gracias por su compra!",
     scaleMode: businessSettings?.scaleMode || "weight",
     scalePrefix: businessSettings?.scalePrefix || "20",
+    cashDiscountPct: Number(businessSettings?.cashDiscountPct || 0),
+    cardSurchargePct: Number(businessSettings?.cardSurchargePct || 0),
   }));
   const [savingBiz, setSavingBiz] = useState(false);
 
@@ -81,6 +83,8 @@ export default function SettingsModal({ currentUser, onClose }) {
     setSavingBiz(true);
     try {
       await saveBusinessSettings(form);
+    } catch (err) {
+      notify(err?.message || "No se pudo guardar la configuración.");
     } finally {
       setSavingBiz(false);
     }
@@ -307,6 +311,45 @@ export default function SettingsModal({ currentUser, onClose }) {
                     <option value="21">21 (Alternativo)</option>
                     <option value="22">22 (Alternativo)</option>
                   </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Descuentos y Recargos Automáticos */}
+            <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-4 space-y-3 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
+                Descuentos y Recargos en Mostrador
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="label text-xs" htmlFor="cash-discount-pct">
+                    Descuento pago en Efectivo (%)
+                  </label>
+                  <input
+                    id="cash-discount-pct"
+                    type="number"
+                    min="0"
+                    max="50"
+                    step="0.5"
+                    className="field h-11 font-mono text-sm font-bold"
+                    value={form.cashDiscountPct}
+                    onChange={(e) => setForm({ ...form, cashDiscountPct: Math.min(50, Math.max(0, Number(e.target.value) || 0)) })}
+                  />
+                </div>
+                <div>
+                  <label className="label text-xs" htmlFor="card-surcharge-pct">
+                    Recargo pago con Tarjeta (%)
+                  </label>
+                  <input
+                    id="card-surcharge-pct"
+                    type="number"
+                    min="0"
+                    max="50"
+                    step="0.5"
+                    className="field h-11 font-mono text-sm font-bold"
+                    value={form.cardSurchargePct}
+                    onChange={(e) => setForm({ ...form, cardSurchargePct: Math.min(50, Math.max(0, Number(e.target.value) || 0)) })}
+                  />
                 </div>
               </div>
             </div>

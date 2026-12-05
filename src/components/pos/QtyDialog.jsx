@@ -6,7 +6,7 @@ import { lineTotal, money, num, round3 } from "../../lib/format.js";
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "del"];
 
 /* Teclado numérico grande para pantallas táctiles con soporte de Pesaje Inverso y Teclado Físico/Numpad */
-export default function QtyDialog({ product, initial, onConfirm, onClose }) {
+export default function QtyDialog({ product, initial, alreadyInTicket = 0, onConfirm, onClose }) {
   const isKg = product.unit === "kg";
   const [mode, setMode] = useState("weight"); // "weight" | "money"
   const [text, setText] = useState(initial ? String(initial) : "");
@@ -72,7 +72,8 @@ export default function QtyDialog({ product, initial, onConfirm, onClose }) {
         press("del");
       } else if (e.key === "Enter") {
         e.preventDefault();
-        if (calculatedQty > 0) {
+        const maxAllowed = Math.max(0, round3(Number(product.stock || 0) - Number(alreadyInTicket || 0)));
+        if (calculatedQty > 0 && maxAllowed > 0 && calculatedQty <= maxAllowed) {
           onConfirm(calculatedQty, mode === "money" ? finalTotal : undefined);
         }
       }
@@ -80,7 +81,7 @@ export default function QtyDialog({ product, initial, onConfirm, onClose }) {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [mode, text, moneyText, calculatedQty, isKg, onConfirm]);
+  }, [mode, text, moneyText, calculatedQty, finalTotal, isKg, product.stock, alreadyInTicket, onConfirm]);
 
   const handleChipClick = (c) => {
     if (mode === "weight") {
@@ -90,7 +91,9 @@ export default function QtyDialog({ product, initial, onConfirm, onClose }) {
     }
   };
 
-  const over = calculatedQty > product.stock;
+  const maxAllowed = Math.max(0, round3(Number(product.stock || 0) - Number(alreadyInTicket || 0)));
+  const outOfStock = maxAllowed <= 0;
+  const over = calculatedQty > maxAllowed;
 
   return (
     <Modal title={product.name} onClose={onClose} size="sm">
@@ -203,19 +206,21 @@ export default function QtyDialog({ product, initial, onConfirm, onClose }) {
           <span>Teclado físico / Numpad y Enter activos</span>
         </div>
 
-        {over && calculatedQty > 0 && (
+        {(outOfStock || (over && calculatedQty > 0)) && (
           <p
             role="alert"
-            className="rounded-2xl border-2 border-red-600 p-3 text-sm font-semibold text-red-700 dark:text-red-400"
+            className="rounded-2xl border-2 border-red-600 bg-red-50/70 p-3 text-sm font-semibold text-red-700 dark:bg-red-950/30 dark:text-red-400"
           >
-            Supera el stock registrado ({num(product.stock)} {product.unit}). Podés venderlo igual y ajustar el stock después.
+            {outOfStock
+              ? `Sin stock disponible (${num(product.stock)} ${product.unit} en stock${alreadyInTicket > 0 ? `, ${num(alreadyInTicket)} ya en el ticket` : ""}). No se puede vender sin stock.`
+              : `Stock insuficiente: disponible ${num(maxAllowed)} ${product.unit}${alreadyInTicket > 0 ? ` (${num(alreadyInTicket)} ya en el ticket)` : ""}. No se puede superar el stock.`}
           </p>
         )}
 
         <button
           type="button"
           className="btn-primary h-16 w-full text-lg shadow-md flex items-center justify-center gap-2"
-          disabled={calculatedQty <= 0}
+          disabled={calculatedQty <= 0 || outOfStock || over}
           onClick={() => onConfirm(calculatedQty, mode === "money" ? finalTotal : undefined)}
         >
           <Check size={24} weight="bold" />

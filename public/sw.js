@@ -7,7 +7,7 @@
  * - Navegación SPA: fallback a index.html desde caché para arranque offline.
  */
 
-const CACHE_NAME = "carniceria-pos-v2";
+const CACHE_NAME = "carniceria-pos-v3";
 const APP_SHELL = [
   "/",
   "/index.html",
@@ -42,13 +42,22 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-function isCacheableResponse(response) {
+function isCacheableResponse(response, req) {
   if (!response || response.status !== 200 || response.type !== "basic") {
     return false;
   }
   const cacheControl = (response.headers.get("Cache-Control") || "").toLowerCase();
   if (cacheControl.includes("no-store") || cacheControl.includes("private")) {
     return false;
+  }
+  // Evitar cache poisoning: si el rewrite SPA devuelve text/html para un chunk .js/.css/fuente, NUNCA cachear
+  if (req) {
+    const pathname = new URL(req.url).pathname.toLowerCase();
+    const contentType = (response.headers.get("Content-Type") || "").toLowerCase();
+    const isAsset = /\.(js|mjs|css|woff2?|ttf|svg|png|jpg|jpeg|webp|json|ico)$/.test(pathname);
+    if (isAsset && contentType.includes("text/html")) {
+      return false;
+    }
   }
   return true;
 }
@@ -66,12 +75,23 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Peticiones de navegación SPA
+  // Peticiones de navegación SPA: red primero y refrescar /index.html cacheado
   if (req.mode === "navigate") {
     event.respondWith(
-      fetch(req).catch(() => {
-        return caches.match("/index.html").then((cached) => cached || caches.match("/"));
-      })
+      fetch(req)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const ct = (networkResponse.headers.get("Content-Type") || "").toLowerCase();
+            if (ct.includes("text/html")) {
+              const copy = networkResponse.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put("/index.html", copy));
+            }
+          }
+          return networkResponse;
+        })
+        .catch(() => {
+          return caches.match("/index.html").then((cached) => cached || caches.match("/"));
+        })
     );
     return;
   }
@@ -82,7 +102,7 @@ self.addEventListener("fetch", (event) => {
       if (cachedResponse) {
         fetch(req)
           .then((networkResponse) => {
-            if (isCacheableResponse(networkResponse)) {
+            if (isCacheableResponse(networkResponse, req)) {
               const copy = networkResponse.clone();
               caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
             }
@@ -93,13 +113,13 @@ self.addEventListener("fetch", (event) => {
 
       return fetch(req)
         .then((networkResponse) => {
-          if (isCacheableResponse(networkResponse)) {
+          if (isCacheableResponse(networkResponse, req)) {
             const responseToCache = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(req, responseToCache));
           }
           return networkResponse;
         })
-        .catch(() => new Response("", { status: 408, statusText: "Offline" }));
+        .catch(() => new Response("", { status: 503, statusText: "Offline" }));
     })
   );
 });

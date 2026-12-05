@@ -76,6 +76,11 @@ export default function BulkPriceModal({ products, categories, onConfirm, onClos
       return;
     }
 
+    if (type === "percentage" && (numVal <= -95 || numVal > 500)) {
+      setError("El ajuste porcentual debe estar entre -95% y +500% para evitar errores de carga.");
+      return;
+    }
+
     if (affectedProducts.length === 0) {
       setError("No hay cortes en la categoría seleccionada.");
       return;
@@ -301,30 +306,36 @@ export default function BulkPriceModal({ products, categories, onConfirm, onClos
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-200/60 dark:divide-zinc-800/60">
-                  {previewList.map((item) => (
+                  {previewList.map((item) => {
+                    const isCost = targetField === "cost";
+                    const oldVal = isCost ? item.oldCost : item.oldPrice;
+                    const newVal = isCost ? item.newCost : item.newPrice;
+                    const diffVal = isCost ? item.diffCost : item.diffPrice;
+                    return (
                     <tr key={item.id} className="hover:bg-zinc-100/50 dark:hover:bg-zinc-800/30">
                       <td className="py-1.5 pl-1 font-semibold text-zinc-900 dark:text-zinc-100">
                         {item.name}
                       </td>
                       <td className="py-1.5 text-right font-mono text-zinc-500">
-                        {money(item.oldPrice)}
+                        {money(oldVal)}
                       </td>
                       <td className="py-1.5 text-right font-mono font-bold text-zinc-950 dark:text-zinc-50">
-                        {money(item.newPrice)}
+                        {money(newVal)}
                       </td>
                       <td
                         className={`py-1.5 pr-1 text-right font-mono font-bold ${
-                          item.diffPrice > 0
+                          diffVal > 0
                             ? "text-emerald-600 dark:text-emerald-400"
-                            : item.diffPrice < 0
+                            : diffVal < 0
                             ? "text-red-600 dark:text-red-400"
                             : "text-zinc-400"
                         }`}
                       >
-                        {item.diffPrice > 0 ? `+${money(item.diffPrice)}` : money(item.diffPrice)}
+                        {diffVal > 0 ? `+${money(diffVal)}` : money(diffVal)}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             )}

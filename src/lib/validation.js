@@ -177,6 +177,11 @@ export function validateSaleData({ items, method, customerId, tendered }) {
   if (cleanTendered > MAX_SAFE_TOTAL) {
     throw new ValidationError("El importe entregado supera el límite de seguridad.");
   }
+  if (method === "Efectivo" && cleanTendered > 0 && cleanTendered < total) {
+    throw new ValidationError(
+      `El efectivo entregado ($${cleanTendered.toLocaleString("es-AR")}) es menor al total ($${total.toLocaleString("es-AR")}).`
+    );
+  }
 
   return {
     validTotal: total,
@@ -202,8 +207,13 @@ export function validatePaymentData({ customerId, amount, method, balance }) {
     throw new ValidationError("El medio de cobro seleccionado no es válido.");
   }
 
-  if (typeof balance === "number" && balance > 0 && cleanAmount > balance) {
-    throw new ValidationError(`El monto ($${cleanAmount.toLocaleString("es-AR")}) supera la deuda actual ($${balance.toLocaleString("es-AR")}).`);
+  if (typeof balance === "number") {
+    if (balance <= 0) {
+      throw new ValidationError("El cliente no registra deuda pendiente para cobrar.");
+    }
+    if (cleanAmount > balance) {
+      throw new ValidationError(`El monto ($${cleanAmount.toLocaleString("es-AR")}) supera la deuda actual ($${balance.toLocaleString("es-AR")}).`);
+    }
   }
 
   return {

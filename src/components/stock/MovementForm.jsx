@@ -79,13 +79,25 @@ export default function MovementForm({ products, productId, type: initialType, o
     return [];
   }, [type, unit]);
 
-  const submit = (e) => {
+  const [submitting, setSubmitting] = useState(false);
+
+  const submit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
+    setError("");
     if (!product) return setError("Elegí un producto.");
-    if (isNaN(q) || q < 0 || (type !== "ajuste" && q === 0)) return setError("Ingresá una cantidad válida (mayor a 0).");
+    if (isNaN(q) || q < 0 || (type !== "ajuste" && q === 0)) return setError("Ingresá una cantidad válida.");
     if (costVal < 0) return setError("El costo total no puede ser negativo.");
     if (type === "merma" && q > product.stock) return setError("La merma no puede superar el stock actual.");
-    onSave({ productId: pid, type, qty: q, note: note.trim(), cost: costVal });
+
+    setSubmitting(true);
+    try {
+      await onSave({ productId: pid, type, qty: q, note: note.trim(), cost: costVal });
+    } catch (err) {
+      setError(err?.message || "No se pudo guardar el movimiento.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -267,9 +279,13 @@ export default function MovementForm({ products, productId, type: initialType, o
           </div>
         )}
 
-        <button type="submit" className="btn-primary h-16 w-full text-lg shadow-md" disabled={isNaN(q) || q <= 0}>
+        <button
+          type="submit"
+          className="btn-primary h-16 w-full text-lg shadow-md disabled:opacity-50"
+          disabled={submitting || isNaN(q) || (type === "ajuste" ? q < 0 : q <= 0)}
+        >
           <Check size={24} weight="bold" />
-          Guardar movimiento
+          {submitting ? "Guardando..." : "Guardar movimiento"}
         </button>
       </form>
     </Modal>

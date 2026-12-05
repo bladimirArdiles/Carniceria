@@ -8,10 +8,10 @@ const TONES = {
 };
 
 /* Icono + texto: la alerta nunca depende solo del color */
-export default function Badge({ tone = "ok", children }) {
-  const { cls, Icon } = TONES[tone];
+export default function Badge({ tone = "ok", className = "", children }) {
+  const { cls, Icon } = TONES[tone] || TONES.ok;
   return (
-    <span className={"inline-flex items-center gap-1 rounded-2xl px-2.5 py-1 text-xs font-bold " + cls}>
+    <span className={"inline-flex items-center gap-1 rounded-2xl px-2.5 py-1 text-xs font-bold " + cls + (className ? " " + className : "")}>
       <Icon size={14} weight="bold" />
       {children}
     </span>
